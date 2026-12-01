@@ -173,7 +173,7 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
         dialog = ft.AlertDialog(modal=True, title=text("Preencher plano de ação", bold=True, size=20),
             bgcolor=colors["surface"], content=ft.Container(width=740, height=610, content=ft.Column([
                 text(f"{item.hotel} • Inventário: {item.inventory_date}", bold=True),
-                text("O quê? — importado da API", muted=True, size=12),
+                text(item.source_label or "O quê? — importado da API", muted=True, size=12),
                 text(item.improvement or "Nenhum ponto de melhoria informado nesta auditoria.", selectable=True),
                 answers(item), ft.Divider(), ft.ResponsiveRow(list(fields.values()), spacing=14, run_spacing=14), error_text,
             ], scroll=ft.ScrollMode.AUTO, spacing=12)),

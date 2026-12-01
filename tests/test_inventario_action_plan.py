@@ -31,6 +31,61 @@ def action():
 
 
 class ActionPlanTests(TestCase):
+    def test_each_reported_item_has_independent_persistent_action(self):
+        data = payload()
+        data["columns"] += [
+            {"key": "unidades", "label": "Foram identificados itens com unidade diferente?"},
+            {"key": "quais_unidades", "label": "Se sim, informar os itens com unidade diferente"},
+            {"key": "duplicados", "label": "Foram identificados itens duplicados?"},
+            {"key": "quais_duplicados", "label": "Se sim, informar os itens duplicados"},
+            {"key": "sem_itens", "label": "Se sim, informar os itens não usados"},
+        ]
+        data["items"][0].update(unidades="Sim", quais_unidades="Essencias Eucalipto\nTintas Guache",
+                                duplicados="Sim", quais_duplicados="Mel de Engenho - Melaço de Cana\nVinho branco Morande",
+                                sem_itens="Não se aplica")
+        audit = actions_from_response(data, "source")[0]
+        with TemporaryDirectory() as folder:
+            store = ActionStore(Path(folder) / "actions.sqlite3")
+            store.sync((audit,))
+            items = store.list()
+            self.assertEqual([item.improvement for item in items], [
+                "Essencias Eucalipto", "Tintas Guache", "Mel de Engenho - Melaço de Cana", "Vinho branco Morande"])
+            self.assertTrue(all(item.parent_id == audit.id for item in items))
+            page = MagicMock(web=True)
+            view = main(page, store=store, provider=MagicMock())
+            page.update.side_effect = lambda: view.control._build_add_commands()
+            load = next(c for c in walk(view.control) if isinstance(c, ft.OutlinedButton) and c.text == "Carregar salvos")
+            asyncio.run(load.on_click(None))
+            grid = next(c for c in walk(view.control) if isinstance(c, ft.DataTable))
+            self.assertEqual(len(grid.rows), 4)
+            grid.rows[1].cells[-1].content.on_click(None)
+            dialog = page.open.call_args.args[0]
+            form = {c.label: c for c in walk(dialog) if isinstance(c, ft.TextField)}
+            form["Responsável"].value = "Bruna"
+            asyncio.run(dialog.actions[-1].on_click(None))
+            self.assertEqual(store.list()[1].manual.responsible, "Bruna")
+            self.assertEqual(store.list()[0].manual.responsible, "")
+            store.save(items[0], ManualFields(how="Corrigir unidade", responsible="Ana", progress=25))
+            self.assertEqual(store.list()[0].manual.how, "Corrigir unidade")
+            self.assertEqual(store.list()[1].manual.how, "")
+            store.sync((audit,))
+            self.assertEqual(len(store.list()), 4)
+            self.assertEqual(store.list()[0].manual.responsible, "Ana")
+            with self.assertRaisesRegex(ValueError, "outra sessão"):
+                store.save(items[0], ManualFields(how="Conflito"))
+            changed = payload()
+            changed["columns"] = data["columns"]
+            changed["items"][0].update(unidades="Sim", quais_unidades="Tintas Guache",
+                                       duplicados="Sim", quais_duplicados="Mel de Engenho - Melaço de Cana\nVinho branco Morande")
+            store.sync(actions_from_response(changed, "source"))
+            self.assertTrue(any(item.improvement.startswith("[Item removido da resposta] Essencias Eucalipto")
+                                and item.manual.responsible == "Ana" for item in store.list()))
+            book = load_workbook(BytesIO(export_actions_excel(store.list())))
+            try:
+                self.assertEqual(book["Plano de Ação"]["C12"].value, "Vinho branco Morande")
+            finally:
+                book.close()
+
     def test_default_api_initializes_without_optional_environment_variables(self):
         with patch.dict("os.environ", {}, clear=True), patch("automations.inventario.action_plan.load_environment"):
             api = AuditApi()

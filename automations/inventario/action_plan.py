@@ -85,6 +85,24 @@ class Action:
     revision: int = 0
     # Remaining form answers as (question, answer) pairs; only filled answers.
     details: tuple[tuple[str, str], ...] = ()
+    parent_id: str = ""
+    source_label: str = ""
+
+
+def item_candidates(action: Action) -> tuple[tuple[str, str], ...]:
+    """One action per explicitly listed item in the audit's item-answer fields."""
+    candidates = []
+    for label, answer in action.details:
+        name = label.casefold()
+        if not any(word in name for word in ("item", "itens")) or not any(
+                word in name for word in ("informar", "informe")):
+            continue
+        for line in answer.splitlines():
+            description = line.strip(" \t•-–")
+            if description and description.casefold().rstrip(".") not in {
+                    "não", "nao", "nenhum", "nenhum item", "n/a", "não se aplica", "nao se aplica"}:
+                candidates.append((label, description))
+    return tuple(candidates)
 
 
 # Columns already shown as dedicated fields; every other column becomes a detail.
@@ -196,6 +214,13 @@ class ActionStore:
                 # Databases created before the form answers were imported lack this column.
                 if "details" not in {row["name"] for row in connection.execute("PRAGMA table_info(actions)")}:
                     connection.execute("ALTER TABLE actions ADD COLUMN details TEXT NOT NULL DEFAULT '[]'")
+                connection.execute("""CREATE TABLE IF NOT EXISTS action_items (
+                    id TEXT PRIMARY KEY, audit_id TEXT NOT NULL REFERENCES actions(id),
+                    source_label TEXT NOT NULL, description TEXT NOT NULL,
+                    manual TEXT NOT NULL DEFAULT '{}', revision INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+                connection.execute("CREATE INDEX IF NOT EXISTS action_items_audit ON action_items(audit_id)")
                 yield connection
         finally:
             connection.close()
@@ -211,18 +236,47 @@ class ActionStore:
                     details=excluded.details""",
                     (item.id, item.hotel, item.inventory_date, item.improvement, item.source_date,
                      json.dumps(item.details, ensure_ascii=False)))
+                candidates = item_candidates(item)
+                connection.execute("UPDATE action_items SET active=0 WHERE audit_id=?", (item.id,))
+                if not candidates:
+                    continue
+                occurrences = {}
+                for label, description in candidates:
+                    identity = (label, description)
+                    occurrences[identity] = occurrences.get(identity, 0) + 1
+                    item_id = hashlib.sha256(json.dumps(
+                        [item.id, label, description, occurrences[identity]], ensure_ascii=False).encode()).hexdigest()
+                    connection.execute("""INSERT INTO action_items(id,audit_id,source_label,description)
+                        VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET active=1""",
+                        (item_id, item.id, label, description))
 
     def list(self) -> tuple[Action, ...]:
         with self.connection() as connection:
-            return tuple(Action(row["id"], row["hotel"], row["inventory_date"], row["improvement"],
-                                row["source_date"], ManualFields(**json.loads(row["manual"])), row["revision"],
-                                tuple((label, value) for label, value in json.loads(row["details"])))
-                         for row in connection.execute("SELECT * FROM actions ORDER BY hotel,source_date,id"))
+            result = []
+            for row in connection.execute("SELECT * FROM actions ORDER BY hotel,source_date,id"):
+                details = tuple((label, value) for label, value in json.loads(row["details"]))
+                children = connection.execute("SELECT * FROM action_items WHERE audit_id=? ORDER BY rowid",
+                                              (row["id"],)).fetchall()
+                active = any(child["active"] for child in children)
+                parent_manual = ManualFields(**json.loads(row["manual"]))
+                if not active or parent_manual != ManualFields():
+                    result.append(Action(row["id"], row["hotel"], row["inventory_date"], row["improvement"],
+                        row["source_date"], parent_manual, row["revision"], details))
+                for child in children:
+                    manual = ManualFields(**json.loads(child["manual"]))
+                    if not child["active"] and manual == ManualFields():
+                        continue
+                    description = child["description"] if child["active"] else f"[Item removido da resposta] {child['description']}"
+                    result.append(Action(child["id"], row["hotel"], row["inventory_date"],
+                        description, row["source_date"], manual, child["revision"], details,
+                        row["id"], child["source_label"]))
+            return tuple(result)
 
     def save(self, action: Action, fields: ManualFields):
         fields.validate()
         with self.connection() as connection:
-            changed = connection.execute("""UPDATE actions SET manual=?, revision=revision+1,
+            table = "action_items" if action.parent_id else "actions"
+            changed = connection.execute(f"""UPDATE {table} SET manual=?, revision=revision+1,
                 updated_at=CURRENT_TIMESTAMP WHERE id=? AND revision=?""",
                 (json.dumps(asdict(fields), ensure_ascii=False), action.id, action.revision))
             if changed.rowcount != 1:
