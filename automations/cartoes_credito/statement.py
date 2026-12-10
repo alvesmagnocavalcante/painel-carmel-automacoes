@@ -53,17 +53,36 @@ def _amount(value: object) -> Decimal | None:
     return None
 
 
+def _summary_totals(rows: list[tuple[object, ...]]) -> dict[str, Decimal]:
+    labels = {
+        "lancamentos nacionais": "Nacional",
+        "lancamentos internacionais": "Internacional",
+        "total de produtos, servicos e encargos": "Encargo",
+        "total da fatura": "Total",
+    }
+    totals: dict[str, Decimal] = {}
+    for row in rows:
+        label = _normalize(row[0] if row else None).strip()
+        if " - final " in label:
+            break
+        amount = _amount(row[10]) if len(row) > 10 else None
+        key = labels.get(label)
+        if key and amount is not None:
+            totals.setdefault(key, amount)
+    if "Total" not in totals or not any(key in totals for key in ("Nacional", "Internacional", "Encargo")):
+        raise ValueError("Empresa, vencimento ou totais da fatura não foram encontrados.")
+    return totals
+
+
 def parse_rows(rows: list[tuple[object, ...]]) -> BankStatement:
     if len(rows) < 30 or not _normalize(rows[5][0]).startswith("itau empresas"):
         raise ValueError("A planilha não tem o formato de fatura Itaú esperado.")
     company = str(rows[2][0] or "").strip()
     due_date = _date(rows[8][2])
-    total = _amount(rows[15][10])
-    national_total = _amount(rows[12][10])
-    international_total = _amount(rows[13][10])
-    charges_total = _amount(rows[14][10])
-    if not company or due_date is None or None in (total, national_total, international_total, charges_total):
+    if not company or due_date is None:
         raise ValueError("Empresa, vencimento ou totais da fatura não foram encontrados.")
+    summary = _summary_totals(rows)
+    total = summary["Total"]
 
     holder = last_four = ""
     category = ""
@@ -98,7 +117,7 @@ def parse_rows(rows: list[tuple[object, ...]]) -> BankStatement:
 
     if not transactions:
         raise ValueError("Nenhuma transação da fatura foi encontrada.")
-    expected = {"Nacional": national_total, "Internacional": international_total, "Encargo": charges_total}
+    expected = {key: summary.get(key, Decimal("0")) for key in totals}
     if any(abs(totals[key] - expected[key]) > Decimal("0.01") for key in expected):
         raise ValueError("Os lançamentos extraídos não conferem com os subtotais da fatura.")
     if abs(sum(totals.values()) - total) > Decimal("0.01"):

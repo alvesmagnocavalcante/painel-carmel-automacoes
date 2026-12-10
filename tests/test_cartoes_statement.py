@@ -28,6 +28,8 @@ def statement_rows():
     rows[2][0] = "MAGNA PRAIA HOTEL LTDA"
     rows[5][0] = "ITAU EMPRESAS VISA - cartão mascarado"
     rows[8][2] = date(2026, 10, 11)
+    rows[12][0], rows[13][0] = "Lançamentos nacionais", "Lançamentos internacionais"
+    rows[14][0], rows[15][0] = "Total de produtos, serviços e encargos", "Total da fatura"
     rows[12][10], rows[13][10], rows[14][10], rows[15][10] = 90, 50, 0, 140
     rows[20][0] = "TITULAR - FINAL 407505******1528"
     rows[22][0] = "Lançamentos nacionais"
@@ -56,6 +58,20 @@ class StatementTests(TestCase):
             parse_rows(rows)
         with self.assertRaisesRegex(ValueError, "inválida"):
             parse_statement(b"not an xlsx")
+
+    def test_parser_accepts_summary_without_international_section(self):
+        rows = [list(row) for row in statement_rows()]
+        rows[13] = [None] * 11
+        rows[15][10] = 90
+        rows[26] = [None] * 11
+        rows[27] = [None] * 11
+        rows[28] = [None] * 11
+        rows.insert(11, [None] * 11)
+
+        result = parse_rows([tuple(row) for row in rows])
+
+        self.assertEqual(result.total, Decimal("90.00"))
+        self.assertEqual(len(result.transactions), 2)
 
     def test_transaction_filters_only_change_visible_rows(self):
         statement = parse_rows(statement_rows())
