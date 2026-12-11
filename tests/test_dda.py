@@ -8,11 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import flet as ft
 from openpyxl import Workbook, load_workbook
 
+from automations.dda.attachment_view import dda_attachment_dialog
 from automations.dda.data import (
     OBS_NAO_LOCALIZADO,
     OBS_SEM_ALTERACAO,
@@ -413,6 +414,28 @@ class DdaPanelTests(TestCase):
                     if isinstance(item, ft.Control):
                         yield from self._walk(item)
 
+    def test_attachment_download_opens_generated_url(self):
+        page = MagicMock(web=True)
+        page.overlay = []
+        page.run_task.side_effect = lambda handler, *args: asyncio.run(handler(*args))
+        provider = MagicMock()
+        provider.fetch_attachments_for_document.return_value = [
+            {"annomedoarquivo": "boleto.pdf", "conteudo": b"pdf-data", "size": 8}
+        ]
+        download_file = MagicMock(return_value="/downloads/anexo-test")
+        document = SimpleNamespace(document_id=1, company_id=2, launch_number="123", company="TAÍBA")
+
+        with patch("automations.dda.attachment_view.render_pdf_page", return_value=("imagem", 1)):
+            dda_attachment_dialog(page, document, provider, {}, download_file)
+
+        button = next(
+            item for item in self._walk(page.overlay[0])
+            if isinstance(item, ft.IconButton) and item.tooltip == "Baixar anexo"
+        )
+        button.on_click(None)
+        download_file.assert_called_once_with(b"pdf-data", "boleto.pdf")
+        page.launch_url.assert_called_once_with("/downloads/anexo-test", web_window_name="_self")
+
     def test_panel_initial_state_and_upload(self):
         page = MagicMock(web=True)
         page.overlay = []
@@ -424,10 +447,11 @@ class DdaPanelTests(TestCase):
             store.load_reviews.return_value = {}
             provider = MagicMock()
             provider.fetch_open_documents.return_value = ()
+            download_file = MagicMock(return_value="/downloads/dda-test")
 
             panel_view = build_dda_panel(
                 page,
-                download_file=MagicMock(),
+                download_file=download_file,
                 provider=provider,
                 upload_dir=tmp_dir,
                 store=store,
@@ -467,6 +491,16 @@ class DdaPanelTests(TestCase):
             self.assertEqual(len(table.rows), 1)
             self.assertEqual(table.width, 1900)
             self.assertGreater(table.rows[0].cells[2].content.width, 220)
+
+            download_button = next(
+                item for item in self._walk(panel_view.control)
+                if isinstance(item, ft.FilledButton) and item.text == "Baixar Planilha Conferida"
+            )
+            download_button.on_click(None)
+            content, filename = download_file.call_args.args
+            self.assertTrue(content.startswith(b"PK"))
+            self.assertTrue(filename.startswith("conferencia_dda_"))
+            page.launch_url.assert_called_once_with("/downloads/dda-test", web_window_name="_self")
 
             # Test filter interactions
             dropdowns = [item for item in self._walk(panel_view.control) if isinstance(item, ft.Dropdown)]

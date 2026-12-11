@@ -201,7 +201,7 @@ def dda_attachment_dialog(
             return
         idx = int(selector.value)
         filename = str(attachments[idx].get("annomedoarquivo") or f"anexo_doc_{document.launch_number}.pdf")
-        download_file(current_content, filename)
+        page.launch_url(download_file(current_content, filename), web_window_name="_self")
 
     download_btn.on_click = trigger_download
 

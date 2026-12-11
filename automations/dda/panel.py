@@ -358,7 +358,7 @@ def main(
             excel_bytes = export_dda_reconciliation(reconciled_items)
             dt_tag = date.today().strftime("%Y%m%d")
             filename = f"conferencia_dda_{dt_tag}.xlsx"
-            download_file(excel_bytes, filename)
+            page.launch_url(download_file(excel_bytes, filename), web_window_name="_self")
             page.snack_bar = ft.SnackBar(ft.Text("Download iniciado!"), bgcolor="#10B981")
             page.snack_bar.open = True
             page.update()
