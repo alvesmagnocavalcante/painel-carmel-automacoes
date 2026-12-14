@@ -133,51 +133,89 @@ def export_actions_excel(actions, subtitle: str = "") -> bytes:
 
 def export_actions_pdf(actions, subtitle: str = "") -> bytes:
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_LEFT
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import Image, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
     if not actions:
         raise ValueError("Não existem ações na seleção para exportar.")
+    font_path = Path(__file__).resolve().parents[2] / "portal" / "assets" / "fonts" / "PlusJakartaSans.ttf"
+    if "CarmelJakarta" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("CarmelJakarta", str(font_path)))
+    ink = colors.HexColor("#31271F")
+    muted = colors.HexColor("#6B625B")
+    brown = colors.HexColor("#704C38")
+    body = ParagraphStyle("PlanBody", fontName="CarmelJakarta", fontSize=9, leading=14,
+                          textColor=ink, spaceAfter=4)
+    title = ParagraphStyle("PlanTitle", parent=body, fontSize=19, leading=25,
+                           textColor=brown, spaceAfter=5)
+    meta = ParagraphStyle("PlanMeta", parent=body, fontSize=8, leading=12,
+                          textColor=muted, spaceAfter=4)
+    section = ParagraphStyle("PlanSection", parent=body, fontSize=13, leading=19,
+                             textColor=brown, spaceBefore=14, spaceAfter=9, keepWithNext=True)
+    item_heading = ParagraphStyle("PlanItem", parent=body, fontSize=10, leading=15,
+                                  textColor=brown, spaceBefore=10, spaceAfter=3, keepWithNext=True)
+    question = ParagraphStyle("PlanQuestion", parent=body, fontSize=9, leading=13,
+                              textColor=brown, spaceBefore=9, spaceAfter=2, keepWithNext=True)
+
+    def paragraph(value, style=body):
+        return Paragraph(escape(str(value)).replace("\n", "<br/>"), style)
+
     output = BytesIO()
-    styles = getSampleStyleSheet()
-    body = ParagraphStyle("PlanBody", parent=styles["BodyText"], fontName="Helvetica", fontSize=9,
-                          leading=13, textColor=colors.HexColor("#151311"), alignment=TA_LEFT)
-    heading = ParagraphStyle("PlanHeading", parent=styles["Heading2"], fontSize=12,
-                             leading=16, textColor=colors.HexColor("#4C3427"), spaceBefore=14, keepWithNext=True)
-    paragraph = lambda value: Paragraph(escape(str(value or "Não informado")).replace("\n", "<br/>"), body)
-    story = [Paragraph("Plano de ação - Inventário", styles["Title"]),
-             paragraph(f"Carmel Hotéis | Emitido em {date.today():%d/%m/%Y} | {len(actions)} registros"
-                       + (f" | {subtitle}" if subtitle else "")), Spacer(1, 5 * mm)]
+    story = []
     if LOGO.is_file():
-        logo = Image(str(LOGO), width=40 * mm, height=17 * mm, kind="proportional")
+        logo = Image(str(LOGO), width=38 * mm, height=16 * mm, kind="proportional")
         logo.hAlign = "LEFT"
-        story.insert(0, logo)
-    for index, (action, answers) in enumerate(_actions_with_unique_answers(actions), 1):
-        manual = action.manual.validate()
-        story.append(Paragraph(escape(f"{index:02d} · {action.hotel} | Inventário: {action.inventory_date}"), heading))
-        details = [("O quê?", action.improvement), ("Como?", manual.how), ("Responsável", manual.responsible),
-                   ("Prazos", f"Início: {manual.start or '—'} | Término: {manual.due or '—'}\nNovo prazo: {manual.revised or '—'} | Realizado: {manual.completed or '—'}"),
-                   ("Andamento", f"{manual.progress}% concluído | {manual.status()}"), ("Observações", manual.notes),
-                   *((label, value) for label, value in answers)]
-        table = LongTable([[paragraph(label), paragraph(value)] for label, value in details],
-                          colWidths=[30 * mm, 144 * mm], splitInRow=1, hAlign="LEFT")
-        table.setStyle(TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#DBD4CA")),
-            ("ROWBACKGROUNDS", (1, 0), (-1, -1), [colors.HexColor("#F5F2ED"), colors.white]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-            ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-            ("LINEBELOW", (0, 0), (-1, -1), .4, colors.HexColor("#DBD4CA")),
-        ]))
-        story.extend([table, Spacer(1, 3 * mm)])
+        story.extend([logo, Spacer(1, 5 * mm)])
+    story.extend([paragraph("Plano de ação | Inventário", title),
+                  paragraph(f"{len(actions)} ações • Emitido em {date.today():%d/%m/%Y}", meta)])
+    if subtitle:
+        story.append(paragraph(subtitle, meta))
+    story.append(paragraph("Ações", section))
+
+    groups = {}
+    for action in actions:
+        groups.setdefault(action.parent_id or action.id, []).append(action)
+    number = 0
+    for group in groups.values():
+        first = group[0]
+        story.append(paragraph(f"{first.hotel} • Inventário: {first.inventory_date}", item_heading))
+        for action in group:
+            number += 1
+            manual = action.manual.validate()
+            story.append(paragraph(f"{number:02d} | {action.improvement or 'Sem ponto de melhoria informado'}", item_heading))
+            story.append(paragraph(f"{manual.progress}% concluído • {manual.status()}", meta))
+            fields = (("Como", manual.how), ("Responsável", manual.responsible),
+                      ("Início", manual.start), ("Término", manual.due),
+                      ("Novo prazo", manual.revised), ("Realizado", manual.completed),
+                      ("Observações", manual.notes))
+            filled = [(label, value) for label, value in fields if value]
+            if filled:
+                for label, value in filled:
+                    story.extend([paragraph(label, question), paragraph(value)])
+            else:
+                story.append(paragraph("Plano ainda não preenchido.", meta))
+
+    audit_answers = []
+    for group in groups.values():
+        item_labels = {action.source_label for action in group if action.source_label}
+        answers = [(label, value) for label, value in group[0].details if label not in item_labels]
+        if answers:
+            audit_answers.append((group[0], answers))
+    if audit_answers:
+        story.extend([PageBreak(), paragraph("Respostas da auditoria", section)])
+        for audit, answers in audit_answers:
+            story.append(paragraph(f"{audit.hotel} • Inventário: {audit.inventory_date}", item_heading))
+            for label, value in answers:
+                story.extend([paragraph(label, question), paragraph(value)])
 
     def page_footer(canvas, doc):
         canvas.saveState()
-        canvas.setFont("Helvetica", 8)
-        canvas.setFillColor(colors.HexColor("#4C3427"))
+        canvas.setFont("CarmelJakarta", 8)
+        canvas.setFillColor(muted)
         canvas.drawString(18 * mm, 12 * mm, "Carmel Hotéis | Plano de ação de inventário")
         canvas.drawRightString(192 * mm, 12 * mm, f"Página {doc.page}")
         canvas.restoreState()

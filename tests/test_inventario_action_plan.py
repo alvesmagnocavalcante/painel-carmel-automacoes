@@ -48,6 +48,14 @@ class ActionPlanTests(TestCase):
                 self.assertIsNone(sheet["N10"].value)
             finally:
                 book.close()
+            import pypdfium2 as pdfium
+            with pdfium.PdfDocument(export_actions_pdf(actions)) as document:
+                self.assertEqual(len(document), 2)
+                pages = [document[index].get_textpage().get_text_range() for index in range(len(document))]
+                self.assertIn("cod - 2050331", pages[0])
+                self.assertIn("cod - 2050133", pages[0])
+                self.assertIn("Respostas da auditoria", pages[1])
+                self.assertNotIn("Se sim, informar os itens duplicados", pages[1])
 
     def test_each_reported_item_has_independent_persistent_action(self):
         data = payload()
