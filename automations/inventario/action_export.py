@@ -149,7 +149,7 @@ def export_actions_pdf(actions, subtitle: str = "") -> bytes:
     muted = colors.HexColor("#6B625B")
     brown = colors.HexColor("#704C38")
     body = ParagraphStyle("PlanBody", fontName="CarmelJakarta", fontSize=9, leading=14,
-                          textColor=ink, spaceAfter=4)
+                          textColor=ink, spaceAfter=2)
     title = ParagraphStyle("PlanTitle", parent=body, fontSize=19, leading=25,
                            textColor=brown, spaceAfter=5)
     meta = ParagraphStyle("PlanMeta", parent=body, fontSize=8, leading=12,
@@ -159,7 +159,7 @@ def export_actions_pdf(actions, subtitle: str = "") -> bytes:
     item_heading = ParagraphStyle("PlanItem", parent=body, fontSize=10, leading=15,
                                   textColor=brown, spaceBefore=10, spaceAfter=3, keepWithNext=True)
     question = ParagraphStyle("PlanQuestion", parent=body, fontSize=9, leading=13,
-                              textColor=brown, spaceBefore=9, spaceAfter=2, keepWithNext=True)
+                              textColor=brown, spaceBefore=3, spaceAfter=1, keepWithNext=True)
 
     def paragraph(value, style=body):
         return Paragraph(escape(str(value)).replace("\n", "<br/>"), style)

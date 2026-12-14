@@ -57,6 +57,23 @@ class ActionPlanTests(TestCase):
                 self.assertIn("Respostas da auditoria", pages[1])
                 self.assertNotIn("Se sim, informar os itens duplicados", pages[1])
 
+    def test_pdf_keeps_full_audit_answers_together_after_the_actions(self):
+        import pypdfium2 as pdfium
+
+        details = tuple((f"Pergunta {number}", "Sim") for number in range(12)) + (
+            ("Comentários", "\n".join("Divergência no inventário; conferir nota fiscal e cadastro."
+                                      for _ in range(10))),
+            ("Fotos", "https://drive.example.test/auditoria"),
+        )
+        actions = tuple(replace(action(), id=str(number), parent_id="audit", improvement=f"Item {number}",
+                                details=details) for number in range(4))
+        with pdfium.PdfDocument(export_actions_pdf(actions)) as document:
+            self.assertEqual(len(document), 2)
+            pages = [document[index].get_textpage().get_text_range() for index in range(len(document))]
+        self.assertTrue(all(f"Item {number}" in pages[0] for number in range(4)))
+        self.assertIn("Comentários", pages[1])
+        self.assertIn("Fotos", pages[1])
+
     def test_each_reported_item_has_independent_persistent_action(self):
         data = payload()
         data["columns"] += [
