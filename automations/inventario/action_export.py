@@ -32,8 +32,18 @@ COLUMN_WIDTHS = {
 }
 
 
-def _answers_text(action) -> str:
-    return "\n".join(f"{label}: {value}" for label, value in action.details)
+def _answers_text(details) -> str:
+    return "\n".join(f"{label}: {value}" for label, value in details)
+
+
+def _actions_with_unique_answers(actions):
+    """Include shared audit answers only on the first exported action."""
+    seen_audits = set()
+    for action in actions:
+        audit_id = action.parent_id or action.id
+        details = action.details if audit_id not in seen_audits else ()
+        seen_audits.add(audit_id)
+        yield action, details
 
 
 def slugify(value: str) -> str:
@@ -69,7 +79,7 @@ def export_actions_excel(actions, subtitle: str = "") -> bytes:
             sheet.cell(8, index, label)
         style_header_cells(sheet[8][:len(HEADERS)], alignment=Alignment(wrap_text=True, vertical="center"))
         sheet.row_dimensions[8].height = 30
-        for row, action in enumerate(actions, 9):
+        for row, (action, details) in enumerate(_actions_with_unique_answers(actions), 9):
             manual = action.manual.validate()
             try:
                 inventory_date = parse_date(action.inventory_date) or action.inventory_date
@@ -78,7 +88,7 @@ def export_actions_excel(actions, subtitle: str = "") -> bytes:
             values = (action.hotel, inventory_date, action.improvement, manual.how, manual.responsible,
                       parse_date(manual.start), parse_date(manual.due), parse_date(manual.revised),
                       parse_date(manual.completed), manual.progress / 100, None, None, manual.notes,
-                      _answers_text(action))
+                      _answers_text(details))
             for column, value in enumerate(values, 1):
                 if isinstance(value, str):
                     if len(value) > 32767:
@@ -96,7 +106,7 @@ def export_actions_excel(actions, subtitle: str = "") -> bytes:
             for column in (10, 11):
                 sheet.cell(row, column).number_format = "0%"
             longest = max(len(action.improvement), len(manual.how), len(manual.notes))
-            lines = max(longest // 65 + 2, sum(len(line) // 80 + 1 for line in _answers_text(action).split("\n")) + 1)
+            lines = max(longest // 65 + 2, sum(len(line) // 80 + 1 for line in values[13].split("\n")) + 1)
             sheet.row_dimensions[row].height = min(409, max(54, lines * 15))
         progress = DataValidation(type="decimal", operator="between", formula1=0, formula2=1)
         progress.error = "Preencha um percentual entre 0% e 100%."
@@ -145,13 +155,13 @@ def export_actions_pdf(actions, subtitle: str = "") -> bytes:
         logo = Image(str(LOGO), width=40 * mm, height=17 * mm, kind="proportional")
         logo.hAlign = "LEFT"
         story.insert(0, logo)
-    for index, action in enumerate(actions, 1):
+    for index, (action, answers) in enumerate(_actions_with_unique_answers(actions), 1):
         manual = action.manual.validate()
         story.append(Paragraph(escape(f"{index:02d} · {action.hotel} | Inventário: {action.inventory_date}"), heading))
         details = [("O quê?", action.improvement), ("Como?", manual.how), ("Responsável", manual.responsible),
                    ("Prazos", f"Início: {manual.start or '—'} | Término: {manual.due or '—'}\nNovo prazo: {manual.revised or '—'} | Realizado: {manual.completed or '—'}"),
                    ("Andamento", f"{manual.progress}% concluído | {manual.status()}"), ("Observações", manual.notes),
-                   *((label, value) for label, value in action.details)]
+                   *((label, value) for label, value in answers)]
         table = LongTable([[paragraph(label), paragraph(value)] for label, value in details],
                           colWidths=[30 * mm, 144 * mm], splitInRow=1, hAlign="LEFT")
         table.setStyle(TableStyle([

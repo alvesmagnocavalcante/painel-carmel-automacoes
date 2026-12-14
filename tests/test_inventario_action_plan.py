@@ -31,6 +31,24 @@ def action():
 
 
 class ActionPlanTests(TestCase):
+    def test_shared_audit_answers_are_exported_once_for_distinct_items(self):
+        data = payload()
+        data["columns"].append({"key": "itens", "label": "Se sim, informar os itens duplicados"})
+        data["items"][0]["itens"] = "cod - 2050331\ncod - 2050133"
+        audit = actions_from_response(data, "source")[0]
+        with TemporaryDirectory() as folder:
+            store = ActionStore(Path(folder) / "actions.sqlite3")
+            store.sync((audit,))
+            actions = store.list()
+            self.assertEqual([item.improvement for item in actions], ["cod - 2050331", "cod - 2050133"])
+            book = load_workbook(BytesIO(export_actions_excel(actions)))
+            try:
+                sheet = book["Plano de Ação"]
+                self.assertIn("cod - 2050331\ncod - 2050133", sheet["N9"].value)
+                self.assertIsNone(sheet["N10"].value)
+            finally:
+                book.close()
+
     def test_each_reported_item_has_independent_persistent_action(self):
         data = payload()
         data["columns"] += [
