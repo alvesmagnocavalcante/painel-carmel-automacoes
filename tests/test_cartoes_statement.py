@@ -145,6 +145,20 @@ class StatementTests(TestCase):
         self.assertEqual(sheet["G5"].value, "=SUM(G2:G4)")
         self.assertEqual(sheet["G6"].value, 140)
 
+    def test_export_separates_launched_and_unlaunched_items_for_the_company(self):
+        statement = parse_rows(statement_rows())
+        matched = payment(document_id=10, company="MAGNA PRAIA", amount=Decimal("100"))
+        workbook = load_workbook(BytesIO(export_statement(statement, {}, (matched,), "MAGNA PRAIA")))
+        self.assertEqual(workbook.sheetnames, ["Conferência da fatura", "Lançados", "Não lançados"])
+        main_sheet = workbook["Conferência da fatura"]
+        self.assertEqual(main_sheet["P1"].value, "Lançamento na busca")
+        self.assertEqual([main_sheet.cell(row, 16).value for row in range(2, 5)], ["Sim", "Não", "Não"])
+        self.assertEqual(workbook["Lançados"]["A2"].value, 24)
+        self.assertEqual(workbook["Lançados"]["G3"].value, "=SUM(G2:G2)")
+        self.assertEqual(workbook["Não lançados"].max_row, 4)
+        without_company = load_workbook(BytesIO(export_statement(statement, {}, (matched,))))
+        self.assertEqual(without_company.sheetnames, ["Conferência da fatura"])
+
     def test_upload_is_consumed_and_not_kept_on_disk(self):
         statement = parse_rows(statement_rows())
         page = MagicMock(web=True, width=760)
@@ -174,16 +188,17 @@ class StatementTests(TestCase):
             self.assertIsNone(rows.scroll)
             self.assertEqual(view.control.content.horizontal_alignment, ft.CrossAxisAlignment.STRETCH)
             self.assertEqual(len(rows.controls), len(statement.transactions) + 1)
-            filter_field = next(item for item in walk(view.control)
-                                if isinstance(item, ft.Dropdown) and item.label == "Filtrar itens")
-            filter_field.value = "Sem lançamento na busca"
-            filter_field.on_change(None)
+            def tab(value):
+                return next(item for item in walk(view.control)
+                            if isinstance(item, ft.TextButton) and item.data == value)
+
+            self.assertEqual(tab("Sem lançamento na busca").text, f"Não lançados ({len(statement.transactions)})")
+            tab("Sem lançamento na busca").on_click(None)
             self.assertEqual(len(view.control.content.controls[-1].controls), len(statement.transactions) + 1)
-            filter_field.value = "Com lançamento na busca"
-            filter_field.on_change(None)
+            self.assertEqual(tab("Com lançamento na busca").text, "Lançados (0)")
+            tab("Com lançamento na busca").on_click(None)
             self.assertEqual(len(view.control.content.controls[-1].controls), 1)
-            filter_field.value = "Todos"
-            filter_field.on_change(None)
+            tab("Todos").on_click(None)
             self.assertFalse(rows.controls[1].content.wrap)
             action = next(item for item in walk(rows.controls[1]) if isinstance(item, ft.OutlinedButton))
             action.on_click(None)

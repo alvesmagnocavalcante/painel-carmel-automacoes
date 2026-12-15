@@ -19,8 +19,18 @@ from fastapi.responses import Response
 from automations.bordero.panel_data import ConferenceRow, export_conferences
 from automations.cartoes_credito.statement import MAX_STATEMENT_BYTES
 from portal.app import main
+from portal.inventory_app import main as inventory_main
 
 ASSETS_DIR = Path(__file__).with_name("assets")
+# Each portal runs in its own process and port, so access can be restricted per port.
+PORTALS = {"financeiro": 8550, "inventario": 8551}
+
+
+def selected_portal() -> str:
+    name = os.getenv("PORTAL_APP", "financeiro").strip().lower() or "financeiro"
+    if name not in PORTALS:
+        raise SystemExit(f"PORTAL_APP inválido: {name}. Use: {', '.join(PORTALS)}.")
+    return name
 
 
 class Downloads:
@@ -68,7 +78,7 @@ class Downloads:
         return item[1], item[2]
 
 
-def create_app():
+def create_app(portal: str = "financeiro"):
     downloads = Downloads()
     uploads = TemporaryDirectory(prefix="cartoes-upload-")
 
@@ -96,12 +106,14 @@ def create_app():
     app.mount(
         "/",
         flet_api.app(
-            lambda page: main(
+            (lambda page: inventory_main(page, attachment_download=downloads.issue_file))
+            if portal == "inventario" else
+            (lambda page: main(
                 page,
                 web_download=downloads.issue,
                 attachment_download=downloads.issue_file,
                 card_upload_dir=uploads.name,
-            ),
+            )),
             assets_dir=str(ASSETS_DIR),
             upload_dir=uploads.name,
             max_upload_size=MAX_STATEMENT_BYTES,
@@ -145,9 +157,10 @@ def patch_windows_asyncio_reset() -> None:
 
 def serve() -> None:
     patch_windows_asyncio_reset()
+    portal = selected_portal()
     host = os.getenv("PORTAL_HOST", os.getenv("HOST", "127.0.0.1"))
-    port = int(os.getenv("PORTAL_PORT", os.getenv("PORT", "8550")))
-    uvicorn.run(create_app(), host=host, port=port, access_log=False)
+    port = int(os.getenv("PORTAL_PORT", os.getenv("PORT", str(PORTALS[portal]))))
+    uvicorn.run(create_app(portal), host=host, port=port, access_log=False)
 
 
 if __name__ == "__main__":

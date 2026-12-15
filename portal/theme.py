@@ -34,6 +34,15 @@ DARK = {
 }
 
 
+# Layout scale shared by every screen: compact, consistent corners and gaps.
+RADIUS_SM = 8
+RADIUS_MD = 10
+RADIUS_LG = 14
+GAP = 12
+PAGE_PADDING = 24
+FIELD_PADDING = ft.padding.symmetric(horizontal=12, vertical=10)
+
+
 def get_palette(is_dark: bool) -> dict[str, str]:
     """Return the active color palette based on theme mode."""
     return DARK if is_dark else LIGHT
@@ -113,6 +122,12 @@ def style_input(
     control.text_style = ft.TextStyle(color=colors["text"], weight=weight)
     control.label_style = ft.TextStyle(color=colors["muted"], weight=ft.FontWeight.W_500)
     control.hint_style = ft.TextStyle(color=colors["muted"])
+    # Compact fields: same controls and values, less vertical space.
+    control.dense = True
+    control.content_padding = FIELD_PADDING
+    control.border_radius = RADIUS_MD
+    control.border_color = colors["border"]
+    control.focused_border_color = colors["accent"]
     if isinstance(control, ft.Dropdown):
         control.hover_color = colors["soft"]
 

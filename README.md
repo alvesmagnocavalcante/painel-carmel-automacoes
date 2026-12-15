@@ -41,6 +41,21 @@ python -m portal
 
 Acesse no navegador: `http://127.0.0.1:8550`
 
+### Portal do Inventário (outros setores)
+
+Um segundo portal mostra apenas o Inventário (Contagem de itens, Impacto financeiro e Plano de ação),
+com os mesmos dados do portal financeiro. Os outros módulos não existem nele.
+
+```powershell
+$env:PORTAL_APP = "inventario"
+python -m portal
+```
+
+Acesse no navegador: `http://127.0.0.1:8551`. No Docker Compose, o serviço `portal-inventario` já sobe na porta 8551.
+
+O isolamento depende da rede: libere a porta 8550 (portal financeiro) apenas para as máquinas do financeiro
+e a porta 8551 para o setor que usa o Inventário.
+
 ### Docker / Docker Compose
 
 ```powershell

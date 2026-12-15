@@ -5,7 +5,8 @@ from typing import Callable
 
 import flet as ft
 
-from portal.theme import panel_text
+from portal.components import page_header
+from portal.theme import RADIUS_SM, panel_text
 
 TABLE_HEIGHT = 420  # smallest scroll window used when the screen is short
 EMPTY_HEIGHT = 150  # compact placeholder; never reserve a full table's height for nothing
@@ -42,20 +43,18 @@ def inventory_navigation(page, colors, *, financial=False, action_plan=False):
         ("Plano de ação", ft.Icons.CHECKLIST_OUTLINED, "/inventario/plano-acao", action_plan),
     ):
         buttons.append(ft.TextButton(
-            label, icon=icon, height=42,
-            icon_color=colors["info"] if active else colors["muted"],
+            label, icon=icon, height=34,
+            icon_color=colors["accent"] if active else colors["muted"],
             style=ft.ButtonStyle(
                 color=colors["text"] if active else colors["muted"],
                 bgcolor=colors["soft"] if active else ft.Colors.TRANSPARENT,
-                shape=ft.RoundedRectangleBorder(radius=10),
-                padding=ft.padding.symmetric(horizontal=16, vertical=10),
-                text_style=ft.TextStyle(weight=ft.FontWeight.W_600),
+                shape=ft.RoundedRectangleBorder(radius=RADIUS_SM),
+                padding=ft.padding.symmetric(horizontal=12, vertical=6),
+                text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_600),
             ),
             on_click=lambda _, destination=route: page.go(destination),
         ))
-    return ft.Container(ft.Row(buttons, spacing=8, run_spacing=8, wrap=True,
-                              alignment=ft.MainAxisAlignment.START),
-                        padding=ft.padding.only(top=10))
+    return ft.Row(buttons, spacing=4, run_spacing=4, wrap=True, alignment=ft.MainAxisAlignment.START)
 
 
 def inventory_header(
@@ -67,15 +66,10 @@ def inventory_header(
     *,
     financial: bool = False,
     action_plan: bool = False,
+    actions: list[ft.Control] | None = None,
 ) -> ft.Container:
-    return ft.Container(
-        ft.Column([
-            ft.Text(category, size=11, weight=ft.FontWeight.W_600, color=colors["accent"]),
-            ft.Text(title, size=24, weight=ft.FontWeight.W_600, color=colors["text"]),
-            ft.Text(subtitle, size=13, color=colors["muted"]),
-            inventory_navigation(page, colors, financial=financial, action_plan=action_plan),
-        ], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-        padding=ft.padding.symmetric(horizontal=24, vertical=16),
-        bgcolor=colors["surface"],
-        border=ft.border.only(bottom=ft.BorderSide(1, colors["border"])),
+    return page_header(
+        colors, category, title, subtitle,
+        tabs=inventory_navigation(page, colors, financial=financial, action_plan=action_plan),
+        actions=actions,
     )

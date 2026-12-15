@@ -13,7 +13,9 @@ from automations.inventario.database import SqlFinancialInventoryProvider
 from automations.inventario.financial import currency, financial_totals, percentage
 from automations.inventario.financial_export import export_financial
 from automations.inventario.view import InventoryView, empty_state, inventory_header, table_height
-from portal.theme import DARK, LIGHT, PRIMARY, metric_card, panel_text, style_input, surface_card
+from portal.components import button_style, filter_bar, metric_strip, status_line
+from portal.theme import (DARK, GAP, LIGHT, PAGE_PADDING, PRIMARY, RADIUS_LG, panel_text, style_input,
+                          surface_card)
 
 
 def impact_chart(rows, colors, min_width=0):
@@ -71,8 +73,8 @@ def main(page, download_file=None, *, provider=None, available_width=None):
     rows, dark, busy = (), True, False
     message, failed = "Consulte o banco para carregar os meses disponíveis.", False
     table_body = None
-    company = ft.Dropdown(label="Empresa", value="Todos", options=[ft.dropdown.Option("Todos")], expand=True, col={"xs": 12, "md": 4})
-    month = ft.Dropdown(label="Mês de referência", options=[], expand=True, col={"xs": 12, "md": 4})
+    company = ft.Dropdown(label="Empresa", value="Todos", options=[ft.dropdown.Option("Todos")], expand=True, col={"xs": 12, "md": 4, "xl": 3})
+    month = ft.Dropdown(label="Mês de referência", options=[], expand=True, col={"xs": 12, "md": 4, "xl": 3})
     layout = ft.Column(expand=True, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
     def colors():
@@ -139,12 +141,11 @@ def main(page, download_file=None, *, provider=None, available_width=None):
         consult.disabled = busy
         export.disabled = busy or not items or download_file is None
         export.icon_color = palette["success"]
-        col = {"xs": 12, "lg": 4}
-        metrics = [
-            metric_card("Estoque com contagem", currency(stock), ft.Icons.INVENTORY_2_OUTLINED, "info", palette, col=col),
-            metric_card("Diferença financeira", currency(difference), ft.Icons.WARNING_AMBER_ROUNDED, "warning", palette, col=col),
-            metric_card("Impacto sobre o estoque contado", percentage(fraction), ft.Icons.PERCENT, "money", palette, col=col),
-        ]
+        metrics = metric_strip([
+            ("Estoque com contagem", currency(stock), "info"),
+            ("Diferença financeira", currency(difference), "warning"),
+            ("Impacto sobre o estoque contado", percentage(fraction), "money"),
+        ], palette)
         month_rows = sum(item.month.isoformat() == month.value for item in rows)
         results = table(items, table_height(page, month_rows)) if items else empty_state(
             text("Nenhum resultado para a seleção.", muted=True))
@@ -158,25 +159,26 @@ def main(page, download_file=None, *, provider=None, available_width=None):
                 financial=True,
             ),
             ft.Container(ft.Column([
-                surface(ft.Column([
-                    ft.ResponsiveRow([company, month, ft.Container(consult, col={"xs": 12, "md": 4})], spacing=14, run_spacing=14),
-                    text(message, color=palette["warning"] if failed else palette["muted"]),
-                ], spacing=14)),
-        ft.ResponsiveRow(metrics, spacing=10, run_spacing=10),
+                filter_bar([
+                    company, month,
+                    ft.Container(consult, col={"xs": 12, "md": 4, "xl": 6}, alignment=ft.alignment.center_right),
+                ], palette, note=status_line(message, failed, palette)),
+                metrics,
                 surface(ft.Column([
                     text("Impacto financeiro por almoxarifado" if len({item.company for item in items}) == 1
-                         else "Impacto financeiro por empresa", bold=True, size=18),
+                         else "Impacto financeiro por empresa", bold=True, size=15),
                     text("Até 8 maiores percentuais. Valores acima das colunas; detalhes ao passar o mouse.", muted=True, size=12),
                     impact_chart(items, palette, chart_width()),
-                ], spacing=12)),
+                ], spacing=6), radius=RADIUS_LG, padding=GAP + 4),
                 surface(ft.Column([
-                    ft.Row([text("Resumo financeiro mensal", bold=True, size=18), export],
-                           alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
-                    text("Valores das perdas e sobras identificadas no inventário do mês.", muted=True, size=12),
-                    text("Almoxarifados sem contagem ficam fora dos totais e do gráfico.", muted=True, size=12),
+                    ft.Row([text("Resumo financeiro mensal", bold=True, size=15),
+                            text("Perdas e sobras do mês. Almoxarifados sem contagem ficam fora dos totais e do gráfico.",
+                                 muted=True, size=12, expand=True),
+                            export], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     results,
-                ], spacing=14, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
-            ], spacing=14, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), padding=24, expand=True),
+                ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), radius=RADIUS_LG, padding=GAP + 4),
+            ], spacing=GAP, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                padding=ft.padding.symmetric(horizontal=PAGE_PADDING, vertical=16), expand=True),
         ]
 
     async def load(_):
@@ -228,8 +230,9 @@ def main(page, download_file=None, *, provider=None, available_width=None):
         render()
 
     consult = ft.ElevatedButton("Consultar impacto financeiro", icon=ft.Icons.SEARCH, bgcolor=PRIMARY,
-                                color="#FFFFFF", height=52, on_click=load)
-    export = ft.OutlinedButton("Baixar Excel", icon=ft.Icons.DOWNLOAD, on_click=download)
+                                color="#FFFFFF", height=40, style=button_style(), on_click=load)
+    export = ft.OutlinedButton("Baixar Excel", icon=ft.Icons.DOWNLOAD, height=36, style=button_style(),
+                               on_click=download)
     company.on_change = month.on_change = filter_changed
     render()
     return InventoryView(layout, apply_theme, resize)

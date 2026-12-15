@@ -11,5 +11,22 @@ services:
     volumes:
       - portal-data:/home/appuser/.local/share/Carmel/portal
 
+  # Portal restrito ao Inventário (Contagem, Impacto financeiro e Plano de ação)
+  # para outros setores. Usa os mesmos dados do portal financeiro.
+  portal-inventario:
+    build: .
+    container_name: portal-inventario
+    restart: unless-stopped
+    ports:
+      - "8551:8551"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORTAL_APP: inventario
+      PORTAL_PORT: "8551"
+    volumes:
+      - portal-data:/home/appuser/.local/share/Carmel/portal
+
 volumes:
   portal-data:

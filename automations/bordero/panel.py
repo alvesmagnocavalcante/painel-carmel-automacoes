@@ -105,7 +105,8 @@ def main(
     start_field = ft.TextField(label="Data inicial", value=_date_text(selected_start), read_only=True, prefix=calendar_icons[0], expand=True)
     end_field = ft.TextField(label="Data final", value=_date_text(selected_end), read_only=True, prefix=calendar_icons[1], expand=True)
     hotel_field = ft.Dropdown(label="Hotel", hint_text="Selecione o hotel", options=[ft.dropdown.Option("Todos")], value="Todos", expand=True)
-    style_input(hotel_field, palette())
+    for field in (start_field, end_field, hotel_field):
+        style_input(field, palette())
 
     status_text = ft.Text("Selecione os filtros para iniciar.", color=palette()["muted"])
     result_title = ft.Text("Conferências", size=20, weight=ft.FontWeight.W_600, color=palette()["text"])
@@ -462,7 +463,7 @@ def main(
             icon_ctrl.color = colors[semantic]
         for icon_ctrl in calendar_icons:
             icon_ctrl.color = colors["info"]
-        for control in (hotel_field, classification, payment_filter, search_field):
+        for control in (start_field, end_field, hotel_field, classification, payment_filter, search_field):
             style_input(control, colors)
         search_icon.color, search_clear.icon_color = colors["info"], colors["muted"]
         download_button.icon_color = checked_value.color = colors["success"]

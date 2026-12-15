@@ -33,8 +33,11 @@ ENV PATH="/app/.venv/bin:$PATH"
 COPY . /app
 
 # Cria usuário não-root por segurança
+# A pasta dos bancos SQLite precisa existir na imagem com o dono certo: um volume novo
+# herda essa permissão; sem isso o Docker a cria como root e o portal não consegue salvar.
 RUN useradd -m -u 1000 appuser && \
-    chown -R appuser:appuser /app
+    mkdir -p /home/appuser/.local/share/Carmel/portal && \
+    chown -R appuser:appuser /app /home/appuser/.local
 USER appuser
 
 # Configuração de rede e saída de logs
@@ -46,6 +49,6 @@ EXPOSE 8550
 
 # Verificação de integridade do container
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://127.0.0.1:8550/ || exit 1
+    CMD curl -f "http://127.0.0.1:${PORTAL_PORT}/" || exit 1
 
 ENTRYPOINT ["python", "main.py"]

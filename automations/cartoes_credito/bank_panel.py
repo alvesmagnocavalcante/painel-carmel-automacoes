@@ -26,6 +26,10 @@ class BankPanelView:
     statement: Callable[[], BankStatement | None]
 
 
+FILTER_TABS = {"Todos": "Todos", "Com lançamento na busca": "Lançados",
+               "Sem lançamento na busca": "Não lançados", "Encargos": "Encargos"}
+
+
 def _money(value) -> str:
     return "R$ " + f"{value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -43,10 +47,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
     upload_token: str | None = None
     notice = ft.Text("Carregue o XLSX da fatura exportada do Itaú.")
     container = ft.Container()
-    transaction_filter = ft.Dropdown(
-        label="Filtrar itens", value="Todos", width=260,
-        options=[ft.dropdown.Option(value) for value in TRANSACTION_FILTERS],
-    )
+    selected_filter = "Todos"
 
     def text(value: str, *, muted=False, bold=False, size=14, color=None,
              max_lines=None, tooltip=None):
@@ -56,6 +57,26 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
                        max_lines=max_lines,
                        overflow=ft.TextOverflow.ELLIPSIS if max_lines else None,
                        tooltip=tooltip, selectable=True)
+
+    def filter_tabs(counts: dict[str, int | None]) -> ft.Row:
+        palette = colors()
+
+        def tab(value: str) -> ft.TextButton:
+            active = value == selected_filter
+            count = counts.get(value)
+            return ft.TextButton(
+                f"{FILTER_TABS[value]} ({count})" if count is not None else FILTER_TABS[value],
+                data=value, height=34, on_click=lambda _, chosen=value: change_filter(chosen),
+                style=ft.ButtonStyle(
+                    color=palette["text"] if active else palette["muted"],
+                    bgcolor=palette["soft"] if active else None,
+                    shape=ft.RoundedRectangleBorder(radius=8),
+                    padding=ft.padding.symmetric(horizontal=12, vertical=6),
+                    text_style=ft.TextStyle(size=13, weight=ft.FontWeight.W_600 if active else ft.FontWeight.W_500),
+                ),
+            )
+
+        return ft.Row([tab(value) for value in TRANSACTION_FILTERS], spacing=4, wrap=True)
 
     def style_field(field):
         field.bgcolor = colors()["surface"]
@@ -89,7 +110,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
         page.update()
 
     def uploaded(event):
-        nonlocal upload_token, statement, reviews
+        nonlocal upload_token, statement, reviews, selected_filter
         if event.error:
             if upload_token is not None and upload_dir is not None:
                 (Path(upload_dir) / upload_token).unlink(missing_ok=True)
@@ -108,7 +129,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
         else:
             statement = imported
             reviews = card_store.load_reviews(imported)
-            transaction_filter.value = "Todos"
+            selected_filter = "Todos"
             notice.value = ""
             on_loaded(imported)
         finally:
@@ -300,7 +321,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
         if statement is None or download_file is None:
             return
         try:
-            result = export_statement(statement, reviews, payments())
+            result = export_statement(statement, reviews, payments(), company())
             url = download_file(result, f"fatura-conferida-{statement.due_date:%Y%m%d}.xlsx")
             page.launch_url(url, web_window_name="_self")
         except Exception:
@@ -310,20 +331,19 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
     export_button = ft.OutlinedButton("Baixar resultado", icon=ft.Icons.DOWNLOAD_OUTLINED,
                                       on_click=download, disabled=True)
 
-    def change_filter(_):
+    def change_filter(value: str):
+        nonlocal selected_filter
+        selected_filter = value
         render()
         page.update()
-
-    transaction_filter.on_change = change_filter
 
     def render():
         palette = colors()
         notice.color = palette["muted"]
-        style_field(transaction_filter)
         upload_button.text = "Trocar fatura" if statement else "Carregar fatura XLSX"
         analyzed = sum(review.status != "A conferir" for review in reviews.values())
         total = len(statement.transactions) if statement else 0
-        export_button.disabled = not analyzed or download_file is None
+        export_button.disabled = statement is None or download_file is None
         export_button.text = "Baixar resultado" if analyzed == total else "Baixar parcial"
         summary = (f"{statement.company} • vence {_date(statement.due_date)} • "
                    f"{analyzed} de {total} itens analisados") if statement else (
@@ -345,12 +365,11 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
                                      lookup.startswith(("Não", "Selecione", "Ajuste")) else palette["muted"]))
             contents.append(text("Abra um item da fatura, confira o documento quando houver e marque o resultado.",
                                  muted=True, size=13))
-            visible_items = filter_transactions(statement.transactions, payments(), company(),
-                                                transaction_filter.value or "Todos")
-            contents.append(ft.Row([
-                transaction_filter,
-                text(f"{len(visible_items)} de {total} itens", muted=True, size=13),
-            ], spacing=12, wrap=True))
+            counts = {value: (len(filter_transactions(statement.transactions, payments(), company(), value))
+                              if company() != "Todos" or value in ("Todos", "Encargos") else None)
+                      for value in TRANSACTION_FILTERS}
+            visible_items = filter_transactions(statement.transactions, payments(), company(), selected_filter)
+            contents.append(filter_tabs(counts))
             def column(value, size, *, alignment=None):
                 return ft.Container(content=value, expand=size, alignment=alignment)
 
@@ -385,7 +404,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             if not visible_items:
                 contents.append(text(
                     "Selecione uma empresa em 'Busca no CMFlex' para aplicar este filtro."
-                    if company() == "Todos" and transaction_filter.value not in ("Todos", "Encargos") else
+                    if company() == "Todos" and selected_filter not in ("Todos", "Encargos") else
                     "Nenhum item neste filtro.", muted=True, size=13,
                 ))
             contents.append(ft.Column(lines, spacing=0,

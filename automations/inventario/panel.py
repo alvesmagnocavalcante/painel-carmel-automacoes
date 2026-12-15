@@ -13,7 +13,9 @@ from automations.inventario.data import build_matrix, month_label, months_betwee
 from automations.inventario.database import SqlInventoryProvider
 from automations.inventario.export import export_inventory
 from automations.inventario.view import InventoryView, empty_state, inventory_header, table_height
-from portal.theme import DARK, LIGHT, PRIMARY, metric_card, panel_text, style_input, surface_card
+from portal.components import button_style, filter_bar, metric_strip, status_line
+from portal.theme import (DARK, GAP, LIGHT, PAGE_PADDING, PRIMARY, RADIUS_LG, panel_text, style_input,
+                          surface_card)
 
 
 def _percentage(value):
@@ -33,15 +35,17 @@ def main(page, download_file=None, *, provider=None, available_width=None) -> In
     table_body = None
     table_months = 0
     today = date.today()
+    # Filters share one line on wide screens: company, period switch, months and the action.
     start_field = ft.TextField(label="Mês inicial", value=f"01/{today.year}",
-                               hint_text="MM/AAAA", max_length=7, col={"xs": 12, "md": 4})
+                               hint_text="MM/AAAA", max_length=7, counter_text="", col={"xs": 6})
     end_field = ft.TextField(label="Mês final", value=today.strftime("%m/%Y"),
-                             hint_text="MM/AAAA", max_length=7, col={"xs": 12, "md": 4})
+                             hint_text="MM/AAAA", max_length=7, counter_text="", col={"xs": 6})
     period_enabled = ft.Checkbox(label="Filtrar período", value=False)
-    period_controls = ft.ResponsiveRow([start_field, end_field], visible=False, spacing=14, run_spacing=14)
+    period_controls = ft.ResponsiveRow([start_field, end_field], visible=False, spacing=GAP, run_spacing=GAP,
+                                       col={"xs": 12, "md": 8, "xl": 4})
     snapshot_all = False
     company_field = ft.Dropdown(label="Empresa", value="Todos", options=[ft.dropdown.Option("Todos")],
-                                expand=True, col={"xs": 12, "md": 3})
+                                expand=True, col={"xs": 12, "md": 4, "xl": 3})
     layout = ft.Column(expand=True, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
 
     def palette():
@@ -125,12 +129,11 @@ def main(page, download_file=None, *, provider=None, available_width=None) -> In
         total_counted = sum(item.counted for item in selected)
         total_different = sum(item.different for item in selected)
         percent = Decimal(total_different) / Decimal(total_counted) if total_counted else None
-        col = {"xs": 12, "sm": 4}
-        metrics = ft.ResponsiveRow([
-            metric_card("Contados no período", str(total_counted), ft.Icons.INVENTORY_2_OUTLINED, "info", colors, col=col, value_size=23),
-            metric_card("Com diferença", str(total_different), ft.Icons.WARNING_AMBER_ROUNDED, "warning", colors, col=col, value_size=23),
-            metric_card("Percentual de diferença", _percentage(percent), ft.Icons.PERCENT, "money", colors, col=col, value_size=23),
-        ], spacing=10, run_spacing=10)
+        metrics = metric_strip([
+            ("Contados no período", str(total_counted), "info"),
+            ("Com diferença", str(total_different), "warning"),
+            ("Percentual de diferença", _percentage(percent), "money"),
+        ], colors)
         months = months_between(*snapshot) if snapshot else ()
         results = table(selected, months, table_height(page, len(build_matrix(rows, months)))) if selected and snapshot else empty_state(
             text("Nenhum inventário no período e empresa selecionados." if snapshot else "Os resultados da consulta aparecerão aqui.", muted=True))
@@ -145,29 +148,32 @@ def main(page, download_file=None, *, provider=None, available_width=None) -> In
                 category="INVENTÁRIO • CONFERÊNCIA MENSAL",
             ),
             ft.Container(ft.Column([
-                surface(ft.Column([
-                    text("Filtros da consulta", bold=True, size=18),
-                    ft.ResponsiveRow([company_field, ft.Container(consult_button, col={"xs": 12, "md": 3})], spacing=14, run_spacing=14),
-                    ft.Row([period_enabled, clear_button], wrap=True),
+                filter_bar([
+                    company_field,
+                    ft.Container(ft.Row([period_enabled, clear_button], spacing=4, wrap=True),
+                                 col={"xs": 12, "md": 4, "xl": 2}),
                     period_controls,
-                    text(message, color=colors["warning"] if message_error else colors["muted"]),
-                ], spacing=16, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
+                    # Without month fields the button takes their space and stays at the right edge.
+                    ft.Container(consult_button, col={"xs": 12, "md": 4, "xl": 3 if period_enabled.value else 7},
+                                 alignment=ft.alignment.center_right),
+                ], colors, note=status_line(message, message_error, colors)),
                 metrics,
                 surface(ft.Column([
-                    text("Diferenças por almoxarifado" if single_company else "Diferenças por empresa", bold=True, size=18),
+                    text("Diferenças por almoxarifado" if single_company else "Diferenças por empresa", bold=True, size=15),
                     text(f"{selected[0].company} • Percentual de itens com diferença no inventário."
                          if single_company else "Percentual ponderado no período consultado. Passe o mouse nas barras para ver os valores.",
                          muted=True, size=12),
                     company_chart(selected, colors),
-                ], spacing=10, expand=has_chart, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-                    height=330 if has_chart else None),
+                ], spacing=6, expand=has_chart, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                    height=330 if has_chart else None, radius=RADIUS_LG, padding=GAP + 4),
                 surface(ft.Column([
-                    ft.Row([ft.Column([text("Inventário mensal", bold=True, size=18), text(period, muted=True)], spacing=3), download_button],
-                           alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
+                    ft.Row([text("Inventário mensal", bold=True, size=15), text(period, muted=True, size=12, expand=True),
+                            download_button], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     text("Totais somam os almoxarifados. — indica ausência de dados; zero indica uma contagem sem diferença.", muted=True, size=12),
                     results,
-                ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)),
-            ], spacing=14, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), padding=24, expand=True),
+                ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), radius=RADIUS_LG, padding=GAP + 4),
+            ], spacing=GAP, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                padding=ft.padding.symmetric(horizontal=PAGE_PADDING, vertical=16), expand=True),
         ]
 
     async def consult(_):
@@ -236,8 +242,9 @@ def main(page, download_file=None, *, provider=None, available_width=None) -> In
         render()
 
     consult_button = ft.ElevatedButton("Consultar inventário", icon=ft.Icons.SEARCH, bgcolor=PRIMARY,
-                                       color="#FFFFFF", height=52, on_click=consult)
-    download_button = ft.OutlinedButton("Baixar Excel", icon=ft.Icons.DOWNLOAD, on_click=download)
+                                       color="#FFFFFF", height=40, style=button_style(), on_click=consult)
+    download_button = ft.OutlinedButton("Baixar Excel", icon=ft.Icons.DOWNLOAD, height=36,
+                                        style=button_style(), on_click=download)
     clear_button = ft.TextButton("Limpar período", on_click=clear_period)
     period_enabled.on_change = company_field.on_change = filter_company
     render()

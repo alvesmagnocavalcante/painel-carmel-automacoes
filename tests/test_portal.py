@@ -92,21 +92,39 @@ class PortalTests(TestCase):
             sidebar = roots[0].controls[0]
 
             def images():
-                return [item.src for item in walk(sidebar) if isinstance(item, ft.Image)]
+                return [item.src for item in walk(sidebar)
+                        if isinstance(item, ft.Image) and item.semantics_label != "Símbolo Carmel"]
+
+            def emblem():
+                return next(item for item in walk(sidebar)
+                            if isinstance(item, ft.Image) and item.semantics_label == "Símbolo Carmel")
+
+            def emblem_box():
+                return next(item for item in walk(sidebar)
+                            if isinstance(item, ft.Container) and item.content is emblem())
 
             self.assertEqual(images(), ["/carmel-logo.png"])
+            self.assertEqual(emblem().src, "/carmel-symbol-white.png")
+            self.assertTrue(emblem().visible)
+            self.assertIsNotNone(emblem().animate_opacity)
+            self.assertEqual((emblem().width, emblem().height), (124, 104))
+            page.run_task.assert_called()
             logo = next(item for item in walk(sidebar) if isinstance(item, ft.Image))
             self.assertEqual(logo.color, "#FFFFFF")
             self.assertEqual(logo.color_blend_mode, ft.BlendMode.SRC_IN)
-            self.assertEqual((logo.width, logo.height), (188, 90))
+            self.assertEqual((logo.width, logo.height), (172, 64))
             self.assertEqual(logo.fit, ft.ImageFit.CONTAIN)
             self.assertFalse(any(isinstance(item, ft.Text) and item.value in ("Carmel", "HOTÉIS") for item in walk(sidebar)))
             toggle = next(item for item in walk(sidebar) if isinstance(item, ft.IconButton) and item.tooltip == "Recolher menu")
             toggle.on_click(None)
-            self.assertEqual(images(), ["/carmel-symbol-white.png"])
+            self.assertEqual(images(), [])  # the emblem is the only brand mark when collapsed
+            self.assertTrue(emblem().visible)
+            self.assertEqual((emblem().width, emblem().height), (40, 40))
+            self.assertEqual(emblem_box().tooltip, "Carmel Hotéis • Início")
             theme = next(item for item in walk(sidebar) if isinstance(item, ft.IconButton) and item.tooltip == "Modo claro")
             theme.on_click(None)
-            self.assertEqual(images(), ["/carmel-symbol-brown.png"])
+            self.assertEqual(images(), [])
+            self.assertEqual(emblem().src, "/carmel-symbol-brown.png")
             toggle = next(item for item in walk(sidebar) if isinstance(item, ft.IconButton) and item.tooltip == "Expandir menu")
             toggle.on_click(None)
             self.assertEqual(images(), ["/carmel-logo.png"])
@@ -117,6 +135,41 @@ class PortalTests(TestCase):
             brand.on_click(None)
             page.go.assert_called_once_with("/")
             source.return_value.fetch.assert_not_called()
+
+    def test_emblem_animation_follows_the_rebuilt_menu(self):
+        page = MagicMock(web=True, route="/", height=900)
+        roots = []
+        page.add.side_effect = lambda *items: roots.extend(items)
+        with patch("automations.bordero.panel.SqlConferenceProvider"):
+            main(page, MagicMock())
+        sidebar = roots[0].controls[0]
+        breathe = page.run_task.call_args.args[0]
+
+        def emblem():
+            return next(item for item in walk(sidebar)
+                        if isinstance(item, ft.Image) and item.semantics_label == "Símbolo Carmel")
+
+        first = emblem()
+        next(item for item in walk(sidebar)
+             if isinstance(item, ft.IconButton) and item.tooltip == "Recolher menu").on_click(None)
+        current = emblem()
+        self.assertIsNot(current, first)
+        self.assertTrue(current.visible)
+        updated = []
+
+        def fake_update(control):
+            updated.append(control)
+            if len(updated) > 2:
+                raise AssertionError("closed")
+
+        async def no_wait(_):
+            return None
+
+        with patch("portal.app.asyncio.sleep", no_wait), patch.object(ft.Image, "update", fake_update):
+            asyncio.run(breathe())
+        self.assertEqual(len(updated), 7)  # 2 frames, then 5 failures end the loop
+        self.assertTrue(all(control is current for control in updated))
+        self.assertNotEqual(updated[0].opacity, first.opacity)
 
     def test_home_shows_bordero_and_inventory_without_querying_database(self):
         page = MagicMock(web=True, route="/")

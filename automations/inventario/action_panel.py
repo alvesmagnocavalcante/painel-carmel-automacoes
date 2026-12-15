@@ -8,7 +8,9 @@ import flet as ft
 from automations.inventario.action_export import export_actions_excel, export_actions_pdf, slugify
 from automations.inventario.action_plan import ActionStore, AuditApi, ManualFields, STATUSES, parse_date
 from automations.inventario.view import InventoryView, empty_state, inventory_header, table_height
-from portal.theme import DARK, LIGHT, PRIMARY, panel_text, style_input, surface_card
+from portal.components import button_style, filter_bar, metric_strip, status_line
+from portal.theme import (DARK, GAP, LIGHT, PAGE_PADDING, PRIMARY, RADIUS_LG,
+                          panel_text, style_input, surface_card)
 
 STATUS_SEMANTIC = {
     "Não iniciada": "muted",
@@ -26,16 +28,17 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
     storage = store
     rows, dark, busy = (), True, False
     message, failed = "Atualize pela API ou carregue os registros já salvos neste servidor.", False
-    company = ft.Dropdown(label="Hotel", value="Todos", options=[ft.dropdown.Option("Todos")], expand=True, col={"xs": 12, "md": 4})
-    month = ft.Dropdown(label="Mês do inventário", value="Todos", options=[ft.dropdown.Option("Todos")], expand=True, col={"xs": 12, "md": 4})
-    status = ft.Dropdown(label="Status", value="Todos", options=[ft.dropdown.Option(value) for value in ("Todos", *STATUSES)], expand=True, col={"xs": 12, "md": 4})
-    search = ft.TextField(label="Pesquisar pontos de melhoria, respostas ou responsável", prefix_icon=ft.Icons.SEARCH, expand=True)
+    # One filter bar: search, three lists and the period switch side by side on wide screens.
+    company = ft.Dropdown(label="Hotel", value="Todos", options=[ft.dropdown.Option("Todos")], expand=True, col={"xs": 12, "sm": 4, "xl": 2})
+    month = ft.Dropdown(label="Mês do inventário", value="Todos", options=[ft.dropdown.Option("Todos")], expand=True, col={"xs": 12, "sm": 4, "xl": 2})
+    status = ft.Dropdown(label="Status", value="Todos", options=[ft.dropdown.Option(value) for value in ("Todos", *STATUSES)], expand=True, col={"xs": 12, "sm": 4, "xl": 2})
+    search = ft.TextField(label="Pesquisar", hint_text="Pontos de melhoria, respostas ou responsável", tooltip="Pesquisar pontos de melhoria, respostas ou responsável", prefix_icon=ft.Icons.SEARCH, expand=True, col={"xs": 12, "md": 8, "xl": 4})
     # Period by days: an inventory at the start of a month and another at the end
     # of it must be downloadable separately.
-    period_enabled = ft.Checkbox(label="Filtrar período do inventário", value=False)
-    start_field = ft.TextField(label="Data inicial", hint_text="DD/MM/AAAA", max_length=10, col={"xs": 12, "md": 4})
-    end_field = ft.TextField(label="Data final", hint_text="DD/MM/AAAA", max_length=10, col={"xs": 12, "md": 4})
-    period_controls = ft.ResponsiveRow([start_field, end_field], visible=False, spacing=14, run_spacing=14)
+    period_enabled = ft.Checkbox(label="Filtrar período", value=False, col={"xs": 12, "md": 4, "xl": 2})
+    start_field = ft.TextField(label="Data inicial", hint_text="DD/MM/AAAA", max_length=10, counter_text="", col={"xs": 6, "md": 3, "xl": 2})
+    end_field = ft.TextField(label="Data final", hint_text="DD/MM/AAAA", max_length=10, counter_text="", col={"xs": 6, "md": 3, "xl": 2})
+    period_controls = ft.ResponsiveRow([start_field, end_field], visible=False, spacing=12, run_spacing=12)
     layout = ft.Column(expand=True, spacing=0, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
     rendered_width = 0
 
@@ -50,9 +53,6 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
 
     def text(value, **kwargs):
         return panel_text(value, palette(), **kwargs)
-
-    def surface(content):
-        return surface_card(content, palette(), radius=16, padding=18)
 
     def month_key(item):
         try:
@@ -186,7 +186,7 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
 
     def text_widths():
         """Fixed columns stay compact; the two long-text columns share what is left."""
-        flexible = max(380, table_width() - 820)
+        flexible = max(380, table_width() - 740)
         return {2: int(flexible * 0.6), 3: int(flexible * 0.4)}
 
     def table(items, height):
@@ -205,17 +205,18 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
                     cells.append(ft.DataCell(ft.Container(
                         ft.Text(value, size=12, weight=ft.FontWeight.W_600, color=colors[semantic]),
                         bgcolor=colors[f"{semantic}_soft"] if semantic != "muted" else colors["soft"],
-                        padding=ft.padding.symmetric(horizontal=12, vertical=7), border_radius=20)))
+                        padding=ft.padding.symmetric(horizontal=10, vertical=4), border_radius=20)))
                     continue
-                width = flexible.get(index) or (120 if index in (0, 4) else 90 if index == 6 else 100)
-                cells.append(ft.DataCell(ft.Container(text(value or "—", max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
+                width = flexible.get(index) or (110 if index in (0, 4) else 76 if index == 6 else 86)
+                cells.append(ft.DataCell(ft.Container(text(value or "—", size=13, max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
                                                      width=width, tooltip=value or None)))
-            cells.append(ft.DataCell(ft.IconButton(ft.Icons.EDIT_OUTLINED, tooltip="Preencher ação",
+            cells.append(ft.DataCell(ft.IconButton(ft.Icons.EDIT_OUTLINED, tooltip="Preencher ação", icon_size=18,
                 icon_color=colors["info"], disabled=busy, on_click=lambda _, item=item: edit(item))))
             data_rows.append(ft.DataRow(cells=cells))
-        grid = ft.DataTable(columns=[ft.DataColumn(text(label, bold=True)) for label in headers], rows=data_rows,
-                            heading_row_color=colors["table"], data_row_min_height=72, data_row_max_height=86,
-                            heading_row_height=50, column_spacing=10, horizontal_margin=12)
+        grid = ft.DataTable(columns=[ft.DataColumn(text(label, bold=True, size=12)) for label in headers], rows=data_rows,
+                            heading_row_color=colors["table"], data_row_min_height=52, data_row_max_height=70,
+                            heading_row_height=40, column_spacing=10, horizontal_margin=12,
+                            divider_thickness=0.5)
         return ft.Row([ft.Column([grid], height=height, scroll=ft.ScrollMode.ALWAYS)],
                       height=height, scroll=ft.ScrollMode.ALWAYS, vertical_alignment=ft.CrossAxisAlignment.START)
 
@@ -245,15 +246,9 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
             button.color = colors["text"]
         excel_button.icon_color, pdf_button.icon_color, saved_button.color = colors["success"], colors["danger"], colors["text"]
         counts = {label: sum(item.manual.status() == label for item in items) for label in STATUSES}
-        metrics = [
-            ft.Container(surface_card(ft.Column([
-                text(label, muted=True, size=11),
-                ft.Text(str(value), size=20, weight=ft.FontWeight.W_600,
-                        color=colors["text" if label == "Total de ações" else STATUS_SEMANTIC[label]]),
-            ], spacing=2, tight=True), colors, radius=12, padding=12), col={"xs": 6, "md": 4, "xl": 2})
-            for label, value in (("Total de ações", len(items)), *counts.items())
-        ]
-        results = table(items, table_height(page, len(rows), row_height=80)) if items else empty_state(
+        metrics = metric_strip([("Total de ações", str(len(items)), "text"),
+                                *((label, str(value), STATUS_SEMANTIC[label]) for label, value in counts.items())], colors)
+        results = table(items, table_height(page, len(rows), row_height=62, header=42)) if items else empty_state(
             text("Nenhum plano de ação na seleção.", muted=True))
         layout.controls = [
             inventory_header(
@@ -263,25 +258,26 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
                 "Pontos de melhoria da API com acompanhamento e preenchimento manual.",
                 category="INVENTÁRIO • PLANO DE AÇÃO",
                 action_plan=True,
+                actions=[refresh_button, saved_button, ft.Container(width=1, height=24, bgcolor=colors["border"], margin=ft.margin.symmetric(horizontal=4)),
+                         excel_button, pdf_button],
             ),
             ft.Container(ft.Column([
-                ft.ResponsiveRow(metrics, spacing=12, run_spacing=12),
-                surface(ft.Column([
-                    ft.Row([text("Consulta e filtros", bold=True, size=17),
-                            ft.Row([refresh_button, saved_button], wrap=True, spacing=10)],
-                           wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                    ft.ResponsiveRow([company, month, status], spacing=14, run_spacing=14), search,
-                    period_enabled, period_controls,
-                    text(period_error or message, color=colors["warning"] if period_error else None,
-                         muted=not (failed or period_error)),
-                ], spacing=14)),
-                surface(ft.Column([
-                    ft.Row([text("Acompanhamento das ações", bold=True, size=18),
-                            ft.Row([excel_button, pdf_button], wrap=True)],
-                           wrap=True, alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                    text("Use o lápis para preencher. Os downloads incluem exatamente os registros filtrados, inclusive o período escolhido.", muted=True, size=12), results,
-                ], spacing=14)),
-            ], spacing=14, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH), padding=24, expand=True),
+                metrics,
+                filter_bar([search, company, month, status, period_enabled], colors,
+                           note=ft.Column([period_controls, status_line(period_error or message, bool(failed or period_error), colors)],
+                                           spacing=8, tight=True)),
+                surface_card(ft.Column([
+                    ft.Row([
+                        text("Ações", bold=True, size=15),
+                        text(f"{len(items)} de {len(rows)}", muted=True, size=12),
+                        text("Use o lápis para preencher. Os downloads levam exatamente os registros filtrados.",
+                             muted=True, size=12, expand=True, text_align=ft.TextAlign.RIGHT,
+                             max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    results,
+                ], spacing=8), colors, radius=RADIUS_LG, padding=GAP),
+            ], spacing=GAP, scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                padding=ft.padding.symmetric(horizontal=PAGE_PADDING, vertical=16), expand=True),
         ]
 
     async def load(from_api):
@@ -357,15 +353,14 @@ def main(page, download_file=None, *, provider=None, store=None, available_width
         dark = is_dark
         render()
 
-    button_style = ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10), elevation=0)
     refresh_button = ft.ElevatedButton("Atualizar pela API", icon=ft.Icons.SYNC, bgcolor=PRIMARY,
-        color="#FFFFFF", height=44, style=button_style, on_click=refresh)
+        color="#FFFFFF", height=36, style=button_style(), on_click=refresh)
     saved_button = ft.OutlinedButton("Carregar salvos", icon=ft.Icons.FOLDER_OPEN_OUTLINED,
-        height=44, style=button_style, on_click=load_saved)
+        height=36, style=button_style(), on_click=load_saved)
     excel_button = ft.OutlinedButton("Baixar Excel", icon=ft.Icons.DOWNLOAD, icon_color=palette()["success"],
-        height=42, style=button_style, on_click=excel)
+        height=36, style=button_style(), on_click=excel)
     pdf_button = ft.OutlinedButton("Baixar PDF", icon=ft.Icons.PICTURE_AS_PDF_OUTLINED,
-        icon_color=palette()["danger"], height=42, style=button_style, on_click=pdf)
+        icon_color=palette()["danger"], height=36, style=button_style(), on_click=pdf)
     company.on_change = month.on_change = status.on_change = search.on_change = changed
     period_enabled.on_change = start_field.on_change = end_field.on_change = changed
     render()
