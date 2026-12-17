@@ -12,8 +12,8 @@ from automations.bordero.attachment_view import attachment_view
 from automations.cartoes_credito.data import CardPayment, STATUSES
 from automations.cartoes_credito.export import export_statement
 from automations.cartoes_credito.reconciliation import (
-    CARD_CHARGE_STATUS, TRANSACTION_FILTERS, BankReview, classify_transaction,
-    filter_transactions, is_card_charge, suggest_matches,
+    APPROVED, CARD_CHARGE_STATUS, MANUAL_FOUND_STATUS, REJECTED, TRANSACTION_FILTERS, BankReview,
+    allocate, approval_note, attention, candidate_payments, earlier_launches, is_card_method, classify_transaction, filter_transactions, is_card_charge, same_day_groups,
 )
 from automations.cartoes_credito.statement import BankStatement, MAX_STATEMENT_BYTES, parse_statement
 from automations.cartoes_credito.store import CardStore
@@ -27,7 +27,8 @@ class BankPanelView:
 
 
 FILTER_TABS = {"Todos": "Todos", "Com lançamento na busca": "Lançados",
-               "Sem lançamento na busca": "Não lançados", "Encargos": "Encargos"}
+               "Sem lançamento na busca": "Não lançados",
+               "Sem aprovação na busca": "Sem aprovação", "Encargos": "Encargos"}
 
 
 def _money(value) -> str:
@@ -44,6 +45,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
     card_store = store if store is not None else CardStore()
     statement: BankStatement | None = None
     reviews: dict[int, BankReview] = {}
+    confirmed_elsewhere: set[tuple[int, int]] = set()
     upload_token: str | None = None
     notice = ft.Text("Carregue o XLSX da fatura exportada do Itaú.")
     container = ft.Container()
@@ -110,7 +112,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
         page.update()
 
     def uploaded(event):
-        nonlocal upload_token, statement, reviews, selected_filter
+        nonlocal upload_token, statement, reviews, selected_filter, confirmed_elsewhere
         if event.error:
             if upload_token is not None and upload_dir is not None:
                 (Path(upload_dir) / upload_token).unlink(missing_ok=True)
@@ -129,6 +131,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
         else:
             statement = imported
             reviews = card_store.load_reviews(imported)
+            confirmed_elsewhere = set(card_store.confirmed_in_other_statements(imported))
             selected_filter = "Todos"
             notice.value = ""
             on_loaded(imported)
@@ -143,6 +146,12 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
     upload_button = ft.ElevatedButton("Carregar fatura XLSX", icon=ft.Icons.UPLOAD_FILE,
                                       on_click=pick, disabled=picker is None)
 
+    def available() -> tuple[CardPayment, ...]:
+        """CMFlex launches still free: those confirmed on another statement are left out."""
+        linked = {review.payment_key for review in reviews.values()}
+        return tuple(row for row in payments()
+                     if row.key not in confirmed_elsewhere or row.key in linked)
+
     def review_transaction(transaction):
         if statement is None:
             return
@@ -154,8 +163,22 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             return preferred
 
         selected_company = company()
-        source_rows = tuple(row for row in payments() if row.company == selected_company)
-        matches = suggest_matches(transaction, source_rows, selected_company)
+        source_rows = tuple(row for row in available() if row.company == selected_company)
+        groups = same_day_groups(statement.transactions)
+        group = groups.get(transaction.row_number)
+        candidates = candidate_payments(transaction, source_rows, selected_company, groups)
+        allocations = allocate(statement.transactions, source_rows, selected_company, reviews)
+        allocation = allocations.get(transaction.row_number)
+        # Approved candidates, individual or same-day sum; the attributed one first.
+        matches = tuple(sorted(
+            (payment for payment, _, _ in candidates if payment.approval_status == APPROVED),
+            key=lambda payment: allocation is None or payment != allocation.payment,
+        ))
+        basis_of = {payment.key: basis for payment, basis, _ in candidates}
+        taken = {item.payment.key: row for row, item in allocations.items()
+                 if item.payment and row not in (group[0] if group else (transaction.row_number,))}
+        not_approved = tuple(payment for payment, _, _ in candidates
+                             if payment.approval_status != APPROVED)
         card_charge = is_card_charge(transaction)
         compact_height = min(580, 370 + 50 * len(matches) + (60 if card_charge else 0))
         previous = reviews.get(transaction.row_number, BankReview())
@@ -171,7 +194,13 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
                         ft.Container(
                             content=ft.Column([
                                 text(row.beneficiary, bold=True, max_lines=2, tooltip=row.beneficiary),
-                                text(f"Lançamento {row.launch_number} • {_date(row.launch_date)}",
+                                text(f"Lançamento {row.launch_number} • {_date(row.launch_date)}"
+                                     + (f" • {basis_of[row.key].lower()} {_money(row.amount)}"
+                                        if row.amount != transaction.amount else "")
+                                     + (f" • forma {row.payment_method or 'em branco'}"
+                                        if not is_card_method(row) else "")
+                                     + (f" • já atribuído à linha {taken[row.key]}"
+                                        if row.key in taken else ""),
                                      muted=True, size=12),
                             ], spacing=4),
                             expand=True,
@@ -184,15 +213,17 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             value=selected_value,
         ) if matches else None)
-        available_statuses = STATUSES if matches else ("A conferir", "Pendente")
+        available_statuses = (*STATUSES, MANUAL_FOUND_STATUS) if matches else (
+            "A conferir", "Pendente", MANUAL_FOUND_STATUS)
         if card_charge:
-            available_statuses = (*available_statuses[:-1], CARD_CHARGE_STATUS, "Pendente")
+            available_statuses = (*available_statuses, CARD_CHARGE_STATUS)
         decision = ft.Dropdown(label="Resultado",
                                value=previous.status if previous.status in available_statuses else "A conferir",
                                options=[ft.dropdown.Option(status) for status in available_statuses])
-        reason = ft.TextField(label="Pendência", value=previous.reason, multiline=True,
-                              min_lines=2, max_lines=4, visible=previous.status == "Pendente",
-                              hint_text="Descreva o que precisa ser verificado.")
+        reason = ft.TextField(label="Pendência ou localização no CMFlex", value=previous.reason, multiline=True,
+                              min_lines=2, max_lines=4,
+                              visible=previous.status in ("Pendente", MANUAL_FOUND_STATUS),
+                              hint_text="Informe a pendência ou onde encontrou o lançamento.")
         for field in (decision, reason):
             style_field(field)
         error_label = text("", color=colors()["danger"])
@@ -236,7 +267,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             try:
                 updated = classify_transaction(
                     transaction, decision.value or "A conferir", reason.value or "",
-                    payment.key if payment else None, source_rows, selected_company, reviews,
+                    payment.key if payment else None, source_rows, selected_company, reviews, group,
                 )
             except ValueError as error:
                 error_label.value = str(error)
@@ -250,7 +281,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             page.update()
 
         def change_decision(_):
-            reason.visible = decision.value == "Pendente"
+            reason.visible = decision.value in ("Pendente", MANUAL_FOUND_STATUS)
             page.update()
 
         if choices is not None:
@@ -264,6 +295,25 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             text(f"Titular do cartão: {transaction.cardholder}", muted=True),
             ft.Divider(color=colors()["border"]),
         ]
+        if group:
+            details.append(text(f"Soma no mesmo dia e cartão: {_money(group[1])} "
+                                f"(linhas {', '.join(map(str, group[0]))})", muted=True))
+        if allocation and allocation.payment:
+            details.append(text(
+                f"Atribuído na busca: lançamento {allocation.payment.launch_number} • "
+                f"{allocation.payment.beneficiary} ({allocation.basis.lower()}"
+                f"{'' if allocation.merchant else ', somente valor'})", muted=True, size=12,
+            ))
+        elif not allocation and any(payment.key in taken for payment, _, _ in candidates):
+            details.append(text(
+                "Os lançamentos com este valor já foram atribuídos a outras linhas da fatura.",
+                color=colors()["warning"], size=12,
+            ))
+        for row in not_approved[:3]:
+            # One plain sentence per launch: waiting, rejected or outside the approval flow.
+            details.append(text(f"{approval_note(row)} • {row.beneficiary}",
+                                color=colors()["danger" if row.approval_status == REJECTED else "warning"],
+                                size=12))
         if card_charge:
             charge_note = (
                 f"Este item veio da fatura. Não encontramos lançamento interno de "
@@ -282,7 +332,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             ))
         if matches:
             details.extend([
-                text("Lançamentos internos com o mesmo valor", bold=True),
+                text("Candidatos internos com o mesmo valor", bold=True),
                 text("Selecione o lançamento e confira o documento antes de confirmar.",
                      muted=True, size=12),
                 choices,
@@ -291,11 +341,11 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             details.append(ft.Container(
                 content=ft.Column([
                     text("Empresa não selecionada." if selected_company == "Todos" else
-                         "Sem lançamento interno correspondente.", bold=True),
+                         "Nenhum lançamento aprovado com o mesmo valor nesta busca.", bold=True),
                     text("Selecione a empresa na busca para procurar um lançamento interno."
                          if selected_company == "Todos" else
-                         f"Esta cobrança consta na fatura, mas não encontramos um lançamento interno de "
-                         f"{_money(transaction.amount)} para vinculá-la. Se precisar investigar, marque Pendente.",
+                         f"A busca não encontrou lançamento aprovado de {_money(transaction.amount)}, nem da soma "
+                         "do mesmo dia. Confira outros períodos e itens sem aprovação no CMFlex.",
                          muted=True, size=12),
                 ], spacing=6),
                 bgcolor=colors()["table"], border_radius=10, padding=14,
@@ -321,7 +371,7 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
         if statement is None or download_file is None:
             return
         try:
-            result = export_statement(statement, reviews, payments(), company())
+            result = export_statement(statement, reviews, available(), company())
             url = download_file(result, f"fatura-conferida-{statement.due_date:%Y%m%d}.xlsx")
             page.launch_url(url, web_window_name="_self")
         except Exception:
@@ -363,12 +413,39 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
             if lookup:
                 contents.append(text(lookup, color=palette["warning"] if
                                      lookup.startswith(("Não", "Selecione", "Ajuste")) else palette["muted"]))
-            contents.append(text("Abra um item da fatura, confira o documento quando houver e marque o resultado.",
+            contents.append(text("Lançados inclui valores individuais e somas do mesmo dia, cartão e descrição. "
+                                 "Confira cada item antes de confirmar o vínculo.",
                                  muted=True, size=13))
-            counts = {value: (len(filter_transactions(statement.transactions, payments(), company(), value))
+            counts = {value: (len(filter_transactions(statement.transactions, available(), company(), value, reviews))
                               if company() != "Todos" or value in ("Todos", "Encargos") else None)
                       for value in TRANSACTION_FILTERS}
-            visible_items = filter_transactions(statement.transactions, payments(), company(), selected_filter)
+            visible_items = filter_transactions(statement.transactions, available(), company(), selected_filter, reviews)
+            searched_rows = tuple(row for row in available() if row.company == company())
+            allocations = allocate(statement.transactions, searched_rows, company(), reviews)
+            groups = same_day_groups(statement.transactions)
+
+            used = {item.payment.key for item in allocations.values() if item.payment}
+            level_color = {"danger": palette["danger"], "warning": palette["warning"], "info": palette["muted"]}
+
+            def situation(transaction) -> tuple[str, str] | None:
+                """One short line under the item: where it stands in CMFlex and what to check."""
+                if company() == "Todos":
+                    return None
+                allocation = allocations.get(transaction.row_number)
+                if allocation and allocation.basis == MANUAL_FOUND_STATUS:
+                    return "Localizado manualmente no CMFlex", palette["muted"]
+                note = attention(transaction, allocation,
+                                 candidate_payments(transaction, searched_rows, company(), groups),
+                                 earlier_launches(transaction, searched_rows, company()), used)
+                launch = allocation.payment if allocation else None
+                if launch and launch.approval_status == APPROVED:
+                    headline = f"Lançado: {launch.launch_number} • {launch.beneficiary}"
+                    return ((f"{headline} • {note[0]}", level_color[note[1]]) if note
+                            else (headline, palette["muted"]))
+                if note:
+                    return note[0], level_color[note[1]]
+                return "Não lançado no CMFlex", palette["muted"]
+
             contents.append(filter_tabs(counts))
             def column(value, size, *, alignment=None):
                 return ft.Container(content=value, expand=size, alignment=alignment)
@@ -392,9 +469,13 @@ def main(page: ft.Page, *, colors: Callable[[], dict], payments: Callable[[], tu
                 status = "Não conferida" if review.status == "A conferir" else review.status
                 status_color = palette["success"] if review.status in ("Conferido", CARD_CHARGE_STATUS) else (
                     palette["danger"] if review.status == "Pendente" else palette["muted"])
+                note = situation(transaction)
+                description = text(transaction.description, bold=True, max_lines=2,
+                                   tooltip=transaction.description)
                 lines.append(table_line([
-                    text(transaction.description, bold=True, max_lines=2,
-                         tooltip=transaction.description),
+                    ft.Column([description, text(note[0], color=note[1], size=12, max_lines=2,
+                                                 tooltip=note[0])], spacing=2)
+                    if note else description,
                     text(_date(transaction.purchase_date)),
                     text(_money(transaction.amount)),
                     text(status, color=status_color),

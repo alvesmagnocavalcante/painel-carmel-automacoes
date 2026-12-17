@@ -17,7 +17,8 @@ SELECT p.iddocumentocapcarbase, p.fkempresa, p.empresa, p.annumero,
        p.dtdatadevencimento::date AS vencimento,
        p.dtdataprogramada::date AS programada,
        p.vlvalormoedacorrente AS valor, p.anhistorico, p.formadepagamento,
-       p.usuariolancamento, COALESCE(a.total, 0) AS contagem_anexos
+       p.usuariolancamento, p.situacaobpm AS aprovacao,
+       COALESCE(a.total, 0) AS contagem_anexos
 FROM cmflex.pagamentos_cartao_credito p
 LEFT JOIN LATERAL (
     SELECT count(d.id) AS total
@@ -27,6 +28,29 @@ LEFT JOIN LATERAL (
 ) a ON TRUE
 WHERE p.dtdatadelancamento >= %s AND p.dtdatadelancamento < %s
 ORDER BY p.dtdatadelancamento DESC, p.empresa, p.annumero
+"""
+
+
+# Launches registered with another payment method (blank, boleto, transferência)
+# never reach the card table. Open documents bring them back so the statement row
+# can be explained and the method corrected in CMFlex.
+OTHER_METHODS_QUERY = """
+SELECT d.iddocumentocapcarbase, d.fkempresa, d.empresa, d.annumero,
+       d.favorecido, d.cpfcnpj, d.dtdatadelancamento::date AS lancamento,
+       d.dtdatadevencimento::date AS vencimento,
+       d.dtdataprogramada::date AS programada,
+       d.vlvalormoedacorrente AS valor, d.anhistorico, d.formadepagamento,
+       d.usuariolancamento, d.situacaobpm AS aprovacao,
+       COALESCE(a.total, 0) AS contagem_anexos
+FROM cmflex.documentos_em_aberto d
+LEFT JOIN LATERAL (
+    SELECT count(x.id) AS total
+    FROM cmflex.documentos_anexos x
+    WHERE x.iddocumentocapcarbase = d.iddocumentocapcarbase
+      AND x.fkempresa = d.fkempresa
+) a ON TRUE
+WHERE d.dtdatadelancamento >= %s AND d.dtdatadelancamento < %s
+  AND d.formadepagamento IS DISTINCT FROM 'Cartão de Crédito'
 """
 
 
@@ -52,6 +76,7 @@ def map_payment(row: dict) -> CardPayment:
         payment_method=str(row.get("formadepagamento") or ""),
         responsible=str(row.get("usuariolancamento") or ""),
         attachment_count=int(row["contagem_anexos"]),
+        approval_status=str(row.get("aprovacao") or "Não informado"),
     )
 
 
@@ -63,7 +88,13 @@ class SqlCardPaymentProvider:
                 connection.read_only = True
                 with connection.cursor() as cursor:
                     cursor.execute("SET LOCAL statement_timeout = '30s'")
-                    cursor.execute(QUERY, (start, end + timedelta(days=1)))
-                    return tuple(map_payment(row) for row in cursor.fetchall())
+                    period = (start, end + timedelta(days=1))
+                    cursor.execute(QUERY, period)
+                    card = [map_payment(row) for row in cursor.fetchall()]
+                    cursor.execute(OTHER_METHODS_QUERY, period)
+                    keys = {payment.key for payment in card}
+                    others = [payment for payment in map(map_payment, cursor.fetchall())
+                              if payment.key not in keys]
+                    return tuple(card + others)
         except psycopg.Error as error:
             raise RuntimeError("Não foi possível consultar os cartões de crédito no PostgreSQL.") from error

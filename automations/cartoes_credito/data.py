@@ -28,6 +28,7 @@ class CardPayment:
     attachment_count: int
     situation: str = "A conferir"
     pending_reason: str = ""
+    approval_status: str = "Aprovado"
 
     @property
     def key(self) -> tuple[int, int]:

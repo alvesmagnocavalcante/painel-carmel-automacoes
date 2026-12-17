@@ -6,7 +6,10 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 from automations.cartoes_credito.data import CardPayment
-from automations.cartoes_credito.reconciliation import CARD_CHARGE_STATUS, BankReview, filter_transactions
+from automations.cartoes_credito.reconciliation import (
+    CARD_CHARGE_STATUS, MANUAL_FOUND_STATUS, REJECTED, BankReview, allocate, attention,
+    candidate_payments, earlier_launches, filter_transactions, launch_state, same_day_groups,
+)
 from automations.cartoes_credito.statement import BankStatement
 
 
@@ -55,7 +58,9 @@ def export_payments(rows: tuple[CardPayment, ...]) -> bytes:
     return buffer.getvalue()
 
 
-LAUNCH_TABS = (("Lançados", "Com lançamento na busca"), ("Não lançados", "Sem lançamento na busca"))
+LAUNCH_TABS = (("Lançados", "Com lançamento na busca"),
+               ("Sem aprovação", "Sem aprovação na busca"),
+               ("Não lançados", "Sem lançamento na busca"))
 STATEMENT_MONEY = '"R$ "#,##0.00;[Red]("R$ "#,##0.00)'
 
 
@@ -63,18 +68,23 @@ def export_statement(statement: BankStatement, reviews: dict[int, BankReview],
                      payments: tuple[CardPayment, ...], company: str = "Todos") -> bytes:
     """Create an auditable copy; never modify the imported bank workbook.
 
-    With a company selected, each item also says whether the CMFlex search has a
-    launch with the same amount, and the launched/unlaunched items get their own sheets.
+    Include same-day grouped amounts when comparing statement items with CMFlex.
     """
     workbook = Workbook()
     headers = ("Linha origem", "Titular", "Final do cartão", "Tipo", "Data na fatura",
                "Descrição na fatura", "Valor na fatura", "Empresa CMFlex", "Lançamento CMFlex",
                "Favorecido CMFlex", "Data lançamento CMFlex", "Valor CMFlex", "Anexos",
-               "Classificação", "Pendência", "Lançamento na busca")
-    widths = (13, 29, 16, 17, 18, 39, 19, 25, 20, 36, 24, 18, 10, 17, 43, 21)
+               "Classificação", "Pendência ou referência", "Lançamento na busca",
+               "Soma no mesmo dia", "Candidatos no valor", "Aprovação CMFlex", "Atenção")
+    widths = (13, 29, 16, 17, 18, 39, 19, 25, 20, 36, 24, 18, 10, 22, 43, 21, 20, 22,
+              20, 34)
     payment_by_key = {payment.key: payment for payment in payments}
     searched = company != "Todos"
-    launched = set(filter_transactions(statement.transactions, payments, company, "Com lançamento na busca"))
+    groups = same_day_groups(statement.transactions)
+    # One allocation feeds the CMFlex columns, "Lançamento na busca" and the tabs,
+    # so a row can never say "Não" while showing a launch, or share a launch.
+    allocations = allocate(statement.transactions, payments, company, reviews)
+    used = {allocation.payment.key for allocation in allocations.values() if allocation.payment}
 
     def write(sheet, transactions) -> int:
         sheet.append(headers)
@@ -83,7 +93,20 @@ def export_statement(statement: BankStatement, reviews: dict[int, BankReview],
             cell.fill = PatternFill("solid", fgColor="4C3427")
         for transaction in transactions:
             review = reviews.get(transaction.row_number, BankReview())
-            payment = payment_by_key.get(review.payment_key)
+            group = groups.get(transaction.row_number)
+            candidates = candidate_payments(transaction, payments, company, groups)
+            allocation = allocations.get(transaction.row_number)
+            payment = (allocation.payment if allocation else None) or payment_by_key.get(review.payment_key)
+            rejected = [item for item, _, _ in candidates if item.approval_status == REJECTED]
+            note = attention(transaction, allocation, candidates,
+                             earlier_launches(transaction, payments, company), used)
+            if allocation is None and payment is not None:
+                note = ("Vínculo fora da busca atual", "warning")
+            # After a human confirmed the row, only an action still due in CMFlex is shown.
+            if review.status in ("Conferido", MANUAL_FOUND_STATUS) and (
+                    note is None or "forma de pagamento" not in note[0]):
+                note = None
+            guidance = note[0] if note else None
             sheet.append((
                 transaction.row_number, _safe_text(transaction.cardholder), transaction.card_last_four,
                 transaction.category, transaction.purchase_date, _safe_text(transaction.description),
@@ -92,15 +115,20 @@ def export_statement(statement: BankStatement, reviews: dict[int, BankReview],
                 _safe_text(payment.beneficiary) if payment else None,
                 payment.launch_date if payment else None, payment.amount if payment else None,
                 payment.attachment_count if payment else None, review.status, _safe_text(review.reason),
-                ("Sim" if transaction in launched else "Não") if searched else "Empresa não selecionada",
+                (launch_state(transaction.row_number, allocations)
+                 if searched else "Empresa não selecionada"),
+                group[1] if group and transaction.row_number == group[0][-1] else None,
+                len(candidates) or None,
+                _safe_text(payment.approval_status) if payment else
+                (rejected[0].approval_status if rejected else None), guidance,
             ))
             index = sheet.max_row
             for column in (5, 11):
                 sheet.cell(index, column).number_format = "DD/MM/YYYY"
-            for column in (7, 12):
+            for column in (7, 12, 17):
                 sheet.cell(index, column).number_format = STATEMENT_MONEY
             color = {"Conferido": "D9EAD3", CARD_CHARGE_STATUS: "D9EAD3",
-                     "Pendente": "F4CCCC"}.get(review.status)
+                     "Pendente": "F4CCCC", MANUAL_FOUND_STATUS: "FFF2CC"}.get(review.status)
             if color:
                 for cell in sheet[index]:
                     cell.fill = PatternFill("solid", fgColor=color)
@@ -111,7 +139,7 @@ def export_statement(statement: BankStatement, reviews: dict[int, BankReview],
         for column, width in enumerate(widths, 1):
             sheet.column_dimensions[sheet.cell(1, column).column_letter].width = width
         sheet.freeze_panes = "A2"
-        sheet.auto_filter.ref = f"A1:P{total_row - 1}"
+        sheet.auto_filter.ref = f"A1:T{total_row - 1}"
         return total_row
 
     sheet = workbook.active
@@ -121,9 +149,24 @@ def export_statement(statement: BankStatement, reviews: dict[int, BankReview],
     sheet.cell(total_row + 1, 7, statement.total)
     sheet.cell(total_row + 1, 7).number_format = STATEMENT_MONEY
     if searched:
+        subtotals = {}
         for title, selected_filter in LAUNCH_TABS:
-            write(workbook.create_sheet(title),
-                  filter_transactions(statement.transactions, payments, company, selected_filter))
+            tab = workbook.create_sheet(title)
+            subtotals[title] = (tab, write(
+                tab, filter_transactions(statement.transactions, payments, company,
+                                         selected_filter, reviews),
+            ))
+        # The tabs partition the statement, so their totals add up to the invoice.
+        launched_sheet, launched_total = subtotals["Lançados"]
+        row = launched_total
+        for title in ("Sem aprovação", "Não lançados"):
+            row += 1
+            launched_sheet.cell(row, 6, f"Total {title.lower()}")
+            launched_sheet.cell(row, 7, f"='{title}'!G{subtotals[title][1]}")
+        launched_sheet.cell(row + 1, 6, "Total da fatura")
+        launched_sheet.cell(row + 1, 7, f"=SUM(G{launched_total}:G{row})")
+        for line in range(launched_total + 1, row + 2):
+            launched_sheet.cell(line, 7).number_format = STATEMENT_MONEY
     buffer = BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -142,3 +143,23 @@ class CardStore:
                         payment_key=key,
                     )
         return result
+
+    def confirmed_in_other_statements(self, statement: BankStatement) -> set[tuple[int, int]]:
+        """CMFlex launches already confirmed on another statement of the same company.
+
+        Installment purchases are left out: one launch for the full price covers
+        every parcel, one per statement.
+        """
+        with self.connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT matched_company_id, matched_document_id, description
+                FROM card_reviews
+                WHERE statement_company = ? AND statement_due_date <> ?
+                  AND status = 'Conferido' AND matched_document_id IS NOT NULL
+                """,
+                (statement.company, statement.due_date.isoformat()),
+            )
+            return {(int(row["matched_company_id"]), int(row["matched_document_id"]))
+                    for row in cursor.fetchall()
+                    if not re.search(r"\d{2}/\d{2}\s*$", str(row["description"]))}

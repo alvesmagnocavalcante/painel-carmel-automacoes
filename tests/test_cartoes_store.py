@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from automations.cartoes_credito.reconciliation import BankReview
+from automations.cartoes_credito.reconciliation import MANUAL_FOUND_STATUS, BankReview
 from automations.cartoes_credito.statement import BankStatement, BankTransaction
 from automations.cartoes_credito.store import CardStore
 
@@ -81,3 +81,29 @@ class CardStoreTests(TestCase):
             # Resetting to "A conferir" removes from SQLite
             store2.save_review(stmt, tx1, BankReview(status="A conferir"))
             self.assertEqual(store2.load_reviews(stmt), {})
+
+    def test_manual_location_and_reference_survive_restart(self):
+        with TemporaryDirectory() as folder:
+            stmt, tx1, _ = sample_statement()
+            path = Path(folder) / "cartoes.sqlite3"
+            CardStore(path).save_review(
+                stmt, tx1, BankReview(MANUAL_FOUND_STATUS, "CMFlex, falta aprovação"),
+            )
+            self.assertEqual(CardStore(path).load_reviews(stmt)[tx1.row_number],
+                             BankReview(MANUAL_FOUND_STATUS, "CMFlex, falta aprovação"))
+
+
+class ConfirmedElsewhereTests(TestCase):
+    def test_launch_confirmed_on_past_statement_is_reported_except_installments(self):
+        with TemporaryDirectory() as folder:
+            store = CardStore(Path(folder) / "test_cartoes.sqlite3")
+            october, tx1, _ = sample_statement()
+            parcel = BankTransaction(3, date(2026, 9, 18), "LATAM C 03/04", Decimal("841.89"),
+                                     "DIRETORIA", "1234", "Nacional")
+            store.save_review(october, tx1, BankReview("Conferido", payment_key=(2, 501)))
+            store.save_review(october, parcel, BankReview("Conferido", payment_key=(2, 777)))
+            november = BankStatement("CARMEL TAÍBA", date(2026, 11, 10), Decimal("0"), ())
+            self.assertEqual(store.confirmed_in_other_statements(november), {(2, 501)})
+            self.assertEqual(store.confirmed_in_other_statements(october), set())
+            other_company = BankStatement("MAGNA PRAIA", date(2026, 11, 10), Decimal("0"), ())
+            self.assertEqual(store.confirmed_in_other_statements(other_company), set())

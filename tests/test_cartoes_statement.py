@@ -14,12 +14,18 @@ from openpyxl import load_workbook
 from automations.cartoes_credito.bank_panel import main as build_bank_panel
 from automations.cartoes_credito.export import export_statement
 from automations.cartoes_credito.reconciliation import (
-    CARD_CHARGE_STATUS, BankReview, classify_transaction, filter_transactions,
-    is_card_charge, suggest_matches,
+    CARD_CHARGE_STATUS, MANUAL_FOUND_STATUS, BankReview, allocate, classify_transaction,
+    filter_transactions, is_card_charge, launch_state, same_day_groups, suggest_matches,
 )
 from automations.cartoes_credito.statement import BankStatement, BankTransaction, parse_rows, parse_statement
 from automations.cartoes_credito.store import CardStore
-from tests.test_cartoes import payment, walk
+from tests.test_cartoes import payment as base_payment, walk
+
+
+def payment(**changes):
+    # Launches default to a date after the purchases: earlier ones belong to past statements.
+    changes.setdefault("launch_date", date(2026, 11, 28))
+    return base_payment(**changes)
 from portal.theme import DARK
 
 
@@ -89,6 +95,22 @@ class StatementTests(TestCase):
         self.assertEqual(filter_transactions(transactions, rows, "MAGNA PRAIA", "Encargos"), (fee,))
         self.assertEqual(filter_transactions(transactions, rows, "Todos", "Sem lançamento na busca"), ())
 
+    def test_unapproved_candidate_is_visible_but_not_counted_as_launched(self):
+        transaction = BankTransaction(40, date(2026, 11, 21), "PIAUI PLASTI-CT",
+                                      Decimal("30"), "TITULAR", "0684", "Nacional")
+        pending = payment(company="CM SERVICOS", amount=Decimal("30"),
+                          approval_status="Não Aprovado")
+        self.assertEqual(filter_transactions((transaction,), (pending,), "CM SERVICOS",
+                                             "Sem aprovação na busca"), (transaction,))
+        self.assertEqual(filter_transactions((transaction,), (pending,), "CM SERVICOS",
+                                             "Com lançamento na busca"), ())
+        # It exists in CMFlex: never reported as "not launched".
+        self.assertEqual(filter_transactions((transaction,), (pending,), "CM SERVICOS",
+                                             "Sem lançamento na busca"), ())
+        with self.assertRaisesRegex(ValueError, "ainda não está aprovado"):
+            classify_transaction(transaction, "Conferido", "", pending.key, (pending,),
+                                 "CM SERVICOS", {})
+
     def test_suggestions_are_only_candidates_and_confirmation_is_guarded(self):
         transaction = BankTransaction(24, date(2026, 9, 1), "COMPRA", Decimal("100"), "TITULAR", "1528", "Nacional")
         good = payment(document_id=10, company="MAGNA PRAIA", amount=Decimal("100"), launch_date=date(2026, 9, 20))
@@ -103,7 +125,7 @@ class StatementTests(TestCase):
             classify_transaction(transaction, "Conferido", "", wrong.key, rows, "MAGNA PRAIA", {})
         review = classify_transaction(transaction, "Conferido", "", good.key, rows, "MAGNA PRAIA", {})
         self.assertEqual(review, BankReview("Conferido", "", good.key))
-        with self.assertRaisesRegex(ValueError, "já foi confirmado"):
+        with self.assertRaisesRegex(ValueError, "já está vinculado"):
             classify_transaction(BankTransaction(25, transaction.purchase_date, "OUTRA", transaction.amount,
                                                 "TITULAR", "1528", "Nacional"),
                                  "Conferido", "", good.key, rows, "MAGNA PRAIA", {24: review})
@@ -145,19 +167,251 @@ class StatementTests(TestCase):
         self.assertEqual(sheet["G5"].value, "=SUM(G2:G4)")
         self.assertEqual(sheet["G6"].value, 140)
 
+    def test_manual_location_requires_reference_and_stays_distinct_from_exact_match(self):
+        transaction = parse_rows(statement_rows()).transactions[0]
+        with self.assertRaisesRegex(ValueError, "onde o lançamento"):
+            classify_transaction(transaction, MANUAL_FOUND_STATUS, "", None, (), "MAGNA PRAIA", {})
+        review = classify_transaction(transaction, MANUAL_FOUND_STATUS,
+                                      "CMFlex, aguardando aprovação", None, (), "MAGNA PRAIA", {})
+        self.assertEqual(review, BankReview(MANUAL_FOUND_STATUS, "CMFlex, aguardando aprovação"))
+        statement = BankStatement("MAGNA PRAIA", date(2026, 10, 11), transaction.amount, (transaction,))
+        sheet = load_workbook(BytesIO(export_statement(statement, {transaction.row_number: review}, (),
+                                                       "MAGNA PRAIA"))).active
+        self.assertEqual(sheet["N2"].value, MANUAL_FOUND_STATUS)
+        self.assertEqual(sheet["O2"].value, "CMFlex, aguardando aprovação")
+        self.assertEqual(sheet["P2"].value, "Manual")
+
     def test_export_separates_launched_and_unlaunched_items_for_the_company(self):
         statement = parse_rows(statement_rows())
         matched = payment(document_id=10, company="MAGNA PRAIA", amount=Decimal("100"))
         workbook = load_workbook(BytesIO(export_statement(statement, {}, (matched,), "MAGNA PRAIA")))
-        self.assertEqual(workbook.sheetnames, ["Conferência da fatura", "Lançados", "Não lançados"])
+        self.assertEqual(workbook.sheetnames,
+                         ["Conferência da fatura", "Lançados", "Sem aprovação", "Não lançados"])
         main_sheet = workbook["Conferência da fatura"]
         self.assertEqual(main_sheet["P1"].value, "Lançamento na busca")
         self.assertEqual([main_sheet.cell(row, 16).value for row in range(2, 5)], ["Sim", "Não", "Não"])
         self.assertEqual(workbook["Lançados"]["A2"].value, 24)
         self.assertEqual(workbook["Lançados"]["G3"].value, "=SUM(G2:G2)")
+        self.assertEqual(workbook["Lançados"]["G4"].value, "='Sem aprovação'!G2")
+        self.assertEqual(workbook["Lançados"]["G5"].value, "='Não lançados'!G4")
+        self.assertEqual(workbook["Lançados"]["G6"].value, "=SUM(G3:G5)")
         self.assertEqual(workbook["Não lançados"].max_row, 4)
         without_company = load_workbook(BytesIO(export_statement(statement, {}, (matched,))))
         self.assertEqual(without_company.sheetnames, ["Conferência da fatura"])
+
+    def test_export_matches_same_day_card_and_description_sums(self):
+        def tx(row, day, amount, card="0684", description="DL *UberRides"):
+            return BankTransaction(row, date(2026, 11, day), description, Decimal(amount),
+                                   "TITULAR", card, "Nacional")
+
+        transactions = (tx(43, 11, "5.00", description="DL*UberRides"),
+                        tx(44, 11, "32.99", description="DL   *UberRides"),
+                        tx(45, 11, "3.63"), tx(60, 15, "5.39"), tx(61, 15, "47.99"),
+                        tx(62, 11, "5.00", card="9999"))
+        statement = BankStatement("MAGNA PRAIA", date(2026, 12, 10), Decimal("100"), transactions)
+        payments = (payment(document_id=10, company="MAGNA PRAIA", amount=Decimal("41.62"),
+                            beneficiary="UBER DO BRASIL"),
+                    payment(document_id=11, company="MAGNA PRAIA", amount=Decimal("53.38"),
+                            beneficiary="UBER DO BRASIL"))
+        groups = same_day_groups(transactions)
+        self.assertEqual(groups[45], ((43, 44, 45), Decimal("41.62")))
+        self.assertEqual(groups[61], ((60, 61), Decimal("53.38")))
+        self.assertNotIn(62, groups)
+        workbook = load_workbook(BytesIO(export_statement(statement, {}, payments, "MAGNA PRAIA")))
+        launched = workbook["Lançados"]
+        self.assertEqual([launched.cell(row, 1).value for row in range(2, 7)], [43, 44, 45, 60, 61])
+        self.assertEqual(launched["Q4"].value, 41.62)
+        self.assertEqual(launched["R4"].value, 1)
+        self.assertIsNone(launched["T4"].value)
+        self.assertEqual(launched["Q6"].value, 53.38)
+        self.assertEqual(workbook["Não lançados"]["A2"].value, 62)
+
+    def test_export_shows_candidate_and_approval_without_confirming_it(self):
+        transaction = BankTransaction(24, date(2026, 11, 21), "PIAUI PLASTI-CT",
+                                      Decimal("30"), "TITULAR", "0684", "Nacional")
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), transaction.amount, (transaction,))
+        pending = payment(document_id=20, company="CM SERVICOS", amount=Decimal("30"),
+                          beneficiary="PIAUI PLASTICOS", approval_status="Não Aprovado")
+        workbook = load_workbook(BytesIO(export_statement(statement, {}, (pending,), "CM SERVICOS")))
+        row = workbook.active
+        self.assertEqual(row["I2"].value, pending.launch_number)
+        self.assertEqual(row["J2"].value, "PIAUI PLASTICOS")
+        self.assertEqual(row["N2"].value, "A conferir")
+        self.assertEqual(row["P2"].value, "Sem aprovação")
+        self.assertEqual(row["R2"].value, 1)
+        self.assertEqual(row["S2"].value, "Não Aprovado")
+        self.assertEqual(row["T2"].value, f"Lançamento {pending.launch_number} aguardando aprovação no CMFlex")
+        self.assertEqual(workbook["Sem aprovação"]["A2"].value, 24)
+        self.assertEqual(workbook["Não lançados"].max_row, 2)
+
+    def test_export_flags_equal_value_with_unrelated_merchant(self):
+        transaction = BankTransaction(24, date(2026, 11, 23), "STARLINK INTERNET",
+                                      Decimal("249"), "TITULAR", "0684", "Nacional")
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), transaction.amount, (transaction,))
+        candidate = payment(company="CM SERVICOS", amount=Decimal("249"),
+                            beneficiary="ITAU UNIBANCO")
+        sheet = load_workbook(BytesIO(export_statement(statement, {}, (candidate,), "CM SERVICOS"))).active
+        self.assertEqual(sheet["P2"].value, "Sim")
+        self.assertEqual(sheet["T2"].value, "Somente valor: verificar favorecido")
+
+    def test_export_shows_attributed_candidate_and_flags_alternatives(self):
+        transaction = BankTransaction(29, date(2026, 11, 19), "GOOGLE ADS",
+                                      Decimal("3000"), "TITULAR", "0684", "Nacional")
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), transaction.amount, (transaction,))
+        candidates = (
+            payment(document_id=20, company="CM SERVICOS", launch_number="3000010",
+                    beneficiary="GOOGLE INTERNET", amount=Decimal("3000")),
+            payment(document_id=21, company="CM SERVICOS", launch_number="3000022",
+                    beneficiary="GOOGLE INTERNET", amount=Decimal("3000")),
+        )
+        sheet = load_workbook(BytesIO(export_statement(statement, {}, candidates, "CM SERVICOS"))).active
+        self.assertEqual(sheet["I2"].value, "3000010")
+        self.assertEqual(sheet["P2"].value, "Sim")
+        self.assertEqual(sheet["R2"].value, 2)
+        self.assertEqual(sheet["T2"].value, "Vários candidatos: conferir documento")
+
+        reviewed = {29: BankReview("Conferido", "", candidates[1].key)}
+        sheet = load_workbook(BytesIO(export_statement(statement, reviewed, candidates, "CM SERVICOS"))).active
+        self.assertEqual(sheet["I2"].value, "3000022")
+        self.assertIsNone(sheet["T2"].value)
+
+    def test_one_launch_never_covers_two_statement_rows(self):
+        """Reported in fatura-conferida-20261211: T-PARK and ASSOCIACAO shared launch 500101."""
+        def tx(row, day, description, amount):
+            return BankTransaction(row, date(2026, 11, day), description, Decimal(amount),
+                                   "TITULAR", "0684", "Nacional")
+
+        transactions = (tx(50, 12, "T-PARK ESTACIONAMENTOS", "50"),
+                        tx(58, 14, "ASSOCIACAO B-CT LEIRA", "50"),
+                        tx(146, 23, "STARLINK INTERNET", "249"),
+                        tx(148, 25, "DL *Starlink Brazil", "249"))
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), Decimal("598"), transactions)
+        rows = (payment(document_id=1, company="CM SERVICOS", launch_number="500101",
+                        beneficiary="ITAU UNIBANCO", amount=Decimal("50"), launch_date=date(2026, 12, 3)),
+                payment(document_id=2, company="CM SERVICOS", launch_number="09102026",
+                        beneficiary="ITAU UNIBANCO", amount=Decimal("249"), launch_date=date(2026, 10, 9)))
+        allocations = allocate(transactions, rows, "CM SERVICOS")
+        # Closest launch date wins: 03/12 is nearer to 14/11. The Starlink launch of 09/10
+        # is from a past statement (more than 30 days before both purchases).
+        self.assertEqual(sorted(allocations), [58])
+        self.assertEqual(filter_transactions(transactions, rows, "CM SERVICOS", "Sem lançamento na busca"),
+                         (transactions[0], transactions[2], transactions[3]))
+        workbook = load_workbook(BytesIO(export_statement(statement, {}, rows, "CM SERVICOS")))
+        sheet = workbook.active
+        self.assertEqual([sheet.cell(line, 16).value for line in range(2, 6)], ["Não", "Sim", "Não", "Não"])
+        self.assertIsNone(sheet["I2"].value)
+        self.assertEqual(sheet["T2"].value, "Valor já atribuído a outra linha: conferir no CMFlex")
+        self.assertEqual(sheet["T4"].value,
+                         "Lançamento 09102026 de 09/10/2026 é anterior à compra: provável fatura anterior")
+
+    def test_merchant_match_wins_over_equal_value_from_other_merchant(self):
+        google = BankTransaction(72, date(2026, 11, 26), "DL *GOOGLE ADS55592891", Decimal("3000"),
+                                 "TITULAR", "0684", "Nacional")
+        infpay = BankTransaction(104, date(2026, 11, 26), "INFPAY INGRID ARAUJO RI", Decimal("3000"),
+                                 "TITULAR", "1475", "Nacional")
+        launch = payment(document_id=5, company="CM SERVICOS", launch_number="3000010",
+                         beneficiary="GOOGLE INTERNET LTDA.", amount=Decimal("3000"))
+        allocations = allocate((infpay, google), (launch,), "CM SERVICOS")
+        self.assertEqual(allocations[72].payment, launch)
+        self.assertNotIn(104, allocations)
+
+    def test_same_day_group_is_consistent_and_partial_groups_stay_individual(self):
+        def tx(row, amount, description="CANTINA PAST-CT UTTA"):
+            return BankTransaction(row, date(2026, 11, 12), description, Decimal(amount),
+                                   "TITULAR", "0684", "Nacional")
+
+        cantina = (tx(51, "144.71"), tx(52, "144.68"))
+        individual = payment(document_id=1, company="CM SERVICOS", amount=Decimal("144.71"),
+                             beneficiary="ITAU UNIBANCO")
+        allocations = allocate(cantina, (individual,), "CM SERVICOS")
+        self.assertEqual(launch_state(51, allocations), "Sim")
+        self.assertEqual(launch_state(52, allocations), "Não")
+        summed = payment(document_id=2, company="CM SERVICOS", amount=Decimal("289.39"),
+                         beneficiary="CANTINA PASTUTTA")
+        allocations = allocate(cantina, (summed,), "CM SERVICOS")
+        self.assertEqual({row: item.basis for row, item in allocations.items()},
+                         {51: "Soma no mesmo dia", 52: "Soma no mesmo dia"})
+        group = same_day_groups(cantina)[51]
+        review = classify_transaction(cantina[0], "Conferido", "", summed.key, (summed,),
+                                      "CM SERVICOS", {}, group)
+        self.assertEqual(review.payment_key, summed.key)
+        self.assertEqual(classify_transaction(cantina[1], "Conferido", "", summed.key, (summed,),
+                                              "CM SERVICOS", {51: review}, group).payment_key, summed.key)
+
+    def test_rejected_launch_is_not_launched_and_says_why(self):
+        def tx(row, description, amount):
+            return BankTransaction(row, date(2026, 11, 20), description, Decimal(amount),
+                                   "TITULAR", "0684", "Nacional")
+
+        transactions = (tx(1, "LATAM AIR*X", "500"), tx(2, "DOCA", "80"))
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), Decimal("580"), transactions)
+        rows = (payment(document_id=1, company="CM SERVICOS", launch_number="111", amount=Decimal("500"),
+                        beneficiary="TAM LINHAS AEREAS", approval_status="Reprovado"),
+                payment(document_id=2, company="CM SERVICOS", launch_number="222", amount=Decimal("80"),
+                        beneficiary="DOCA", approval_status="Sem BPM"))
+        self.assertEqual(filter_transactions(transactions, rows, "CM SERVICOS", "Sem lançamento na busca"),
+                         (transactions[0],))
+        self.assertEqual(filter_transactions(transactions, rows, "CM SERVICOS", "Sem aprovação na busca"),
+                         (transactions[1],))
+        sheet = load_workbook(BytesIO(export_statement(statement, {}, rows, "CM SERVICOS"))).active
+        self.assertEqual(sheet["P2"].value, "Não")
+        self.assertIsNone(sheet["I2"].value)
+        self.assertEqual(sheet["S2"].value, "Reprovado")
+        self.assertEqual(sheet["T2"].value, "Lançamento 111 reprovado no CMFlex")
+        self.assertEqual(sheet["P3"].value, "Sem aprovação")
+        self.assertEqual(sheet["T3"].value, "Lançamento 222 sem fluxo de aprovação no CMFlex")
+
+    def test_installment_matches_launch_for_the_full_price(self):
+        parcel = BankTransaction(114, date(2026, 8, 14), "LATAM C           04/04", Decimal("406.95"),
+                                 "TITULAR", "6590", "Nacional")
+        total = payment(document_id=1, company="CM SERVICOS", launch_number="1627", amount=Decimal("1627.80"),
+                        beneficiary="TAM LINHAS AEREAS", launch_date=date(2026, 9, 11))
+        allocations = allocate((parcel,), (total,), "CM SERVICOS")
+        self.assertEqual(allocations[114].basis, "Parcelado pelo total")
+        self.assertEqual(classify_transaction(parcel, "Conferido", "", total.key, (total,),
+                                              "CM SERVICOS", {}).payment_key, total.key)
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), parcel.amount, (parcel,))
+        sheet = load_workbook(BytesIO(export_statement(statement, {}, (total,), "CM SERVICOS"))).active
+        self.assertEqual(sheet["P2"].value, "Sim")
+        self.assertEqual(sheet["T2"].value, "Parcela: lançamento 1627 pelo total da compra")
+
+    def test_launch_with_other_payment_method_counts_and_asks_for_correction(self):
+        def tx(row, description, amount):
+            return BankTransaction(row, date(2026, 11, 19), description, Decimal(amount),
+                                   "TITULAR", "0684", "Nacional")
+
+        doca, decolar, other = tx(66, "DOCA        -CT", "187.09"), tx(36, "DECOLAR", "274.12"), tx(5, "PADARIA", "600")
+        rows = (payment(document_id=1, company="CM SERVICOS", launch_number="18709", amount=Decimal("187.09"),
+                        beneficiary="FORNECEDOR QUALQUER", payment_method=""),
+                payment(document_id=2, company="CM SERVICOS", launch_number="2741201", amount=Decimal("274.12"),
+                        beneficiary="DECOLAR. COM LTDA.", payment_method="Boletos de Outros Bancos"),
+                # A supplier bill of the same value and another beneficiary is not a card purchase.
+                payment(document_id=3, company="CM SERVICOS", launch_number="9", amount=Decimal("600"),
+                        beneficiary="ENERGIA SA", payment_method="Boletos de Outros Bancos"))
+        statement = BankStatement("CM SERVICOS", date(2026, 12, 11), Decimal("1061.21"), (doca, decolar, other))
+        sheet = load_workbook(BytesIO(export_statement(statement, {}, rows, "CM SERVICOS"))).active
+        self.assertEqual([sheet.cell(line, 16).value for line in (2, 3, 4)], ["Sim", "Sim", "Não"])
+        self.assertEqual(sheet["T2"].value, "Lançamento 18709 com forma de pagamento em branco "
+                                            "no CMFlex: corrigir para cartão")
+        self.assertEqual(sheet["T3"].value, "Lançamento 2741201 com forma de pagamento Boletos de "
+                                            "Outros Bancos no CMFlex: corrigir para cartão")
+        confirmed = {66: BankReview("Conferido", "", rows[0].key)}
+        sheet = load_workbook(BytesIO(export_statement(statement, confirmed, rows, "CM SERVICOS"))).active
+        self.assertIn("corrigir para cartão", sheet["T2"].value)
+
+    def test_launch_tabs_partition_the_statement(self):
+        def tx(row, amount, description):
+            return BankTransaction(row, date(2026, 11, 20), description, Decimal(amount),
+                                   "TITULAR", "0684", "Nacional")
+
+        transactions = (tx(1, "10", "FACEBK *A"), tx(2, "30", "PIAUI PLASTI-CT"), tx(3, "7", "DOCA"))
+        rows = (payment(document_id=1, company="CM SERVICOS", amount=Decimal("10"),
+                        beneficiary="FACEBOOK SERVICOS"),
+                payment(document_id=2, company="CM SERVICOS", amount=Decimal("30"),
+                        beneficiary="PIAUI PLASTICOS", approval_status="Não Aprovado"))
+        tabs = [filter_transactions(transactions, rows, "CM SERVICOS", name) for name in
+                ("Com lançamento na busca", "Sem aprovação na busca", "Sem lançamento na busca")]
+        self.assertEqual([[item.row_number for item in tab] for tab in tabs], [[1], [2], [3]])
 
     def test_upload_is_consumed_and_not_kept_on_disk(self):
         statement = parse_rows(statement_rows())
@@ -205,19 +459,18 @@ class StatementTests(TestCase):
             dialog = page.open.call_args.args[0]
             self.assertEqual(dialog.content.width, 712)
             self.assertEqual(dialog.content.height, 370)
-            self.assertFalse(any(isinstance(item, ft.Text) and "CMFlex" in item.value
-                                 for item in walk(dialog)))
             self.assertTrue(any(isinstance(item, ft.Text) and
-                                "Esta cobrança consta na fatura" in item.value
+                                "A busca não encontrou" in item.value
                                 for item in walk(dialog)))
             self.assertFalse(any(isinstance(item, ft.RadioGroup) for item in dialog.content.content.controls))
             result = next(item for item in walk(dialog) if isinstance(item, ft.Dropdown)
                           and item.label == "Resultado")
-            self.assertEqual([option.key for option in result.options], ["A conferir", "Pendente"])
+            self.assertEqual([option.key for option in result.options],
+                             ["A conferir", "Pendente", MANUAL_FOUND_STATUS])
             result.value = "Pendente"
             result.on_change(None)
             reason = next(item for item in walk(dialog) if isinstance(item, ft.TextField)
-                          and item.label == "Pendência")
+                          and item.label == "Pendência ou localização no CMFlex")
             reason.value = "Estorno sem lançamento correspondente"
             dialog.actions[-1].on_click(None)
             export = next(item for item in walk(view.control) if isinstance(item, ft.OutlinedButton)
@@ -260,7 +513,7 @@ class StatementTests(TestCase):
             result = next(item for item in walk(dialog) if isinstance(item, ft.Dropdown)
                           and item.label == "Resultado")
             self.assertEqual([option.key for option in result.options],
-                             ["A conferir", CARD_CHARGE_STATUS, "Pendente"])
+                             ["A conferir", "Pendente", MANUAL_FOUND_STATUS, CARD_CHARGE_STATUS])
             self.assertTrue(dialog._build_add_commands())
             result.value = CARD_CHARGE_STATUS
             result.on_change(None)
