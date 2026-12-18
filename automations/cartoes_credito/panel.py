@@ -182,7 +182,9 @@ def main(page: ft.Page, download_file=None, *, provider=None, upload_dir: str | 
             ft.Container(end_field, col={"xs": 12, "md": 3}),
             ft.Container(company_field, col={"xs": 12, "md": 3}),
             ft.Container(consult_button, col={"xs": 12, "md": 3}),
-        ], spacing=12, run_spacing=12), padding=ft.padding.only(left=16, right=16, bottom=16))],
+        # Top padding keeps the floating labels ("Lançamentos de", "Até"...) from being
+        # clipped by the expansion tile.
+        ], spacing=12, run_spacing=12), padding=ft.padding.only(left=16, top=12, right=16, bottom=16))],
     )
 
     def apply_theme(is_dark: bool):
